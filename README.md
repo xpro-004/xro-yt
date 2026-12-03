@@ -12,7 +12,10 @@ hotlink problems) and supports `Range` seeking.
 
 ## Features
 
-- Keyword **search** with Video / Channel / Playlist filters and cursor paging.
+- Keyword **search** with Video / Channel / Playlist filters, a merged `type=all`
+  view, and cursor paging.
+- **Playlist resolution** — `/api/playlist` turns any playlist, album or mix id
+  or URL into paged videos, each with ready-made info/download/audio links.
 - **YouTube Music** catalogue: search (songs/videos/albums/artists/playlists),
   home, artist (top songs + shelves), album, playlist, trending, radio/queue,
   lyrics — see [`docs/API.md`](docs/API.md).
@@ -346,6 +349,57 @@ Playlist results:
 ```
 
 `continuation` is `null` when there is no further page.
+
+---
+
+### `GET /api/playlist?list=<id|url>[&continuation=<token>]`
+
+Resolve a playlist, album or mix to its videos. `list` accepts a bare id
+(`PL`, `UU`, `OLAK5uy_`, `LL`, `FL`, `RD`, `WL`), a `/playlist?list=` URL, a
+`watch?v=…&list=…` URL, or a `/browse/VL…` URL. Each item carries ready-made
+`infoUrl`, `downloadUrl` and `audioUrl`.
+
+```bash
+curl "http://localhost:8787/api/playlist?list=PLHD44KRu8Ods"
+curl "http://localhost:8787/api/playlist?list=https://www.youtube.com/playlist?list=PLHD44KRu8Ods"
+```
+
+```json
+{
+  "ok": true,
+  "playlistId": "PLHD44KRu8Ods",
+  "title": "lofi hip hop playlist 📚 beats to relax/study to",
+  "owner": "Lofi Girl",
+  "ownerId": "UCSJ4gkVC6NrvII8umztf0Ow",
+  "videoCount": 4749,
+  "videoCountText": "4,749 videos",
+  "url": "https://www.youtube.com/playlist?list=PLHD44KRu8Ods",
+  "count": 20,
+  "continuation": "4qmFsgI1EhhVQ0...",
+  "items": [
+    {
+      "kind": "playlistVideo",
+      "videoId": "C3PamoTIxTE",
+      "title": "Tea House",
+      "index": 1,
+      "channel": "Lofi Girl",
+      "lengthText": "3:22:29",
+      "lengthSeconds": 12149,
+      "url": "https://www.youtube.com/watch?v=C3PamoTIxTE&list=PLHD44KRu8Ods",
+      "infoUrl": "http://localhost:8787/api/info?v=C3PamoTIxTE&list=PLHD44KRu8Ods",
+      "downloadUrl": "http://localhost:8787/api/link?v=C3PamoTIxTE",
+      "audioUrl": "http://localhost:8787/api/link?v=C3PamoTIxTE&format=audio"
+    }
+  ]
+}
+```
+
+A page holds about 20 items; pass `continuation` back to fetch the next page. It
+is `null` on the last page.
+
+`/api/info` and `/api/link` also report `playlistId` and `playlistUrl` when the
+input URL carried `list=`. The player response itself has no playlist id, so a
+bare video id cannot reveal one.
 
 ---
 

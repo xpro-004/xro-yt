@@ -34,7 +34,11 @@ catalogue.
 - `npm run typecheck` — `tsc --noEmit`
 
 Tests need network egress. On a datacenter host set `PROXY` (SOCKS5) or the
-signed googlevideo URLs 403.
+signed googlevideo URLs 403. Note `PROXY` also reaches the in-process imports in
+`test/stream.test.mjs`; that file clears `PROXY` before importing `dist/stream.js`
+so its `127.0.0.1` origin stays reachable. Do not set `PORT` when running the full
+suite — `api.test.mjs` and `music.test.mjs` both fall back to `PORT` and would
+fight over the same port; use `TEST_PORT` / `MUSIC_TEST_PORT` if you must.
 
 ## Architecture
 
