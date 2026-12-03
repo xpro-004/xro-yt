@@ -10,6 +10,7 @@ import {
 } from "./innertube.js";
 import { streamMedia } from "./stream.js";
 import { renderHome } from "./home.js";
+import { musicMixQueue } from "./music.js";
 import { musicRouter } from "./music-routes.js";
 import { upstreamCatalog } from "./catalog.js";
 import { docsPayload, renderDocs } from "./docs.js";
@@ -248,12 +249,41 @@ app.get("/api/playlist", async (req: Request, res: Response) => {
     return;
   }
   try {
+    const base = baseUrl(req);
+    const requested = input ? parsePlaylistId(input) : undefined;
+
+    // Mixes (`RD…`) are generated per video and `/browse` rejects them with
+    // 400 INVALID_ARGUMENT, so they are served from the WEB_REMIX queue instead.
+    if (requested?.startsWith("RD")) {
+      const mix = await musicMixQueue(requested, continuation);
+      const seed = mix.items[0];
+      res.json({
+        ok: true,
+        kind: "mix",
+        playlistId: requested,
+        seedVideoId: mix.seedVideoId,
+        title: seed ? `Mix - ${seed.title}` : "YouTube Mix",
+        url: `https://www.youtube.com/watch?v=${mix.seedVideoId}&list=${requested}`,
+        count: mix.items.length,
+        continuation: mix.continuation ?? null,
+        items: mix.items.map((v, i) => ({
+          kind: "playlistVideo" as const,
+          index: i + 1,
+          ...v,
+          url: `https://www.youtube.com/watch?v=${v.videoId}&list=${requested}`,
+          infoUrl: `${base}/api/info?v=${encodeURIComponent(v.videoId)}`,
+          downloadUrl: `${base}/api/link?v=${encodeURIComponent(v.videoId)}`,
+          audioUrl: `${base}/api/link?v=${encodeURIComponent(v.videoId)}&format=audio`,
+        })),
+      });
+      return;
+    }
+
     const pl = await browsePlaylist(input, continuation);
     if (pl.items.length === 0 && !pl.continuation) {
       res.status(404).json({ ok: false, error: `no videos found for playlist ${pl.playlistId}` });
       return;
     }
-    const base = baseUrl(req);
     res.json({
       ok: true,
       playlistId: pl.playlistId,

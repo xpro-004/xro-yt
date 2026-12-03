@@ -199,6 +199,7 @@ const ROUTES: SiteRoute[] = [
       "A page holds ~20 items; pass `continuation` back to fetch the next page.",
       "`list` also accepts a `/playlist?list=` URL, a `watch?v=…&list=…` URL, or a bare id.",
       "Works for PL (playlist), UU (uploads), OLAK5uy_ (album) and RD (mix) ids.",
+      "Mixes (`RD…`, e.g. `watch?v=X&list=RDMMX`) answer with `kind: \"mix\"`, `seedVideoId`, and ~50 tracks per page. The queue is regenerated per request, so pages overlap and tracks are not stable between calls — treat it as an endless radio, not a fixed list.",
       "The player response carries no playlist id, so `/api/info` can only report one you passed in the URL.",
     ],
   },

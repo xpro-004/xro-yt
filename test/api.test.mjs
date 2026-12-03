@@ -167,6 +167,44 @@ test("GET /api/playlist rejects a missing and an unparseable id", async () => {
   assert.equal(bogus.body.ok, false);
 });
 
+test("GET /api/playlist resolves a YouTube Mix from a watch URL", async () => {
+  const watch = encodeURIComponent(
+    "https://www.youtube.com/watch?v=q48cOrueUsE&list=RDMMq48cOrueUsE&start_radio=1",
+  );
+  const { status, body } = await j(`/api/playlist?list=${watch}`);
+  assert.equal(status, 200);
+  assert.equal(body.ok, true);
+  assert.equal(body.kind, "mix");
+  assert.equal(body.playlistId, "RDMMq48cOrueUsE");
+  assert.equal(body.seedVideoId, "q48cOrueUsE");
+  assert.ok(body.count > 20, "mix queue is longer than one screen");
+  assert.ok(body.continuation, "mix offers a continuation");
+  assert.equal(body.items[0].videoId, "q48cOrueUsE", "seed video leads the queue");
+  assert.ok(body.items[0].lengthSeconds > 0, "duration parsed");
+  assert.match(body.items[0].thumbnail, /^https:/);
+});
+
+test("GET /api/playlist pages a mix", async () => {
+  const first = await j("/api/playlist?list=RDMMq48cOrueUsE");
+  assert.equal(first.status, 200);
+  assert.ok(first.body.continuation);
+
+  const next = await j(
+    `/api/playlist?list=RDMMq48cOrueUsE&continuation=${encodeURIComponent(first.body.continuation)}`,
+  );
+  assert.equal(next.status, 200);
+  assert.equal(next.body.kind, "mix");
+  assert.ok(next.body.count > 0);
+
+  // A mix is randomised per request, so pages overlap by design; a continuation
+  // only has to keep producing tracks, not disjoint ones.
+  const firstIds = new Set(first.body.items.map((i) => i.videoId));
+  assert.ok(
+    next.body.items.some((i) => !firstIds.has(i.videoId)),
+    "second page brings tracks the first page did not have",
+  );
+});
+
 test("GET /api/info detects a playlist carried in a watch URL", async () => {
   const watch = encodeURIComponent(
     "https://www.youtube.com/watch?v=THh4fT0O7IY&list=PLfzxR9TEHkQfFPjC1wfveaO1r81gx-6eL",
