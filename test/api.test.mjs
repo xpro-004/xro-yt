@@ -10,6 +10,7 @@ import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { setTimeout as sleep } from "node:timers/promises";
+import { isRadioMix, musicMixQueue } from "../dist/music.js";
 
 const PORT = Number(process.env.TEST_PORT ?? process.env.PORT ?? 8799);
 const BASE = `http://127.0.0.1:${PORT}`;
@@ -154,6 +155,26 @@ test("GET /api/playlist paginates with continuation", async () => {
   assert.ok(
     next.body.items.every((i) => !firstIds.has(i.videoId)),
     "second page does not repeat the first",
+  );
+});
+
+test("only radio mix ids are treated as mixes", () => {
+  for (const id of ["RDMMq48cOrueUsE", "RDAMVMq48cOrueUsE", "RDq48cOrueUsE"]) {
+    assert.equal(isRadioMix(id), true, id);
+  }
+  // Generated playlists share the RD prefix but are not radio mixes.
+  for (const id of ["RDCLAK5uy_lM5QCyFqxKE1FSEm4F8c-7mXrQqQ0mB1A", "RDGMEMJQXQANmpChBlyGfDg"]) {
+    assert.equal(isRadioMix(id), false, id);
+  }
+  for (const id of ["PLfzxR9TEHkQfFPjC1wfveaO1r81gx-6eL", "UUinqfJ9-v5-HHqTskU2LlIw", "RDMM"]) {
+    assert.equal(isRadioMix(id), false, id);
+  }
+});
+
+test("a non-mix id is refused by the queue", async () => {
+  await assert.rejects(
+    () => musicMixQueue("RDCLAK5uy_lM5QCyFqxKE1FSEm4F8c-7mXrQqQ0mB1A"),
+    /not a radio mix id/,
   );
 });
 

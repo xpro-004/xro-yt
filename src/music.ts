@@ -497,6 +497,17 @@ export interface MixItem {
   thumbnail?: string;
 }
 
+/**
+ * Radio mixes are `RD` + optional `MM`/`AMVM` + the seed video id. Other `RD…`
+ * ids (`RDCLAK5uy_…`, `RDGMEM…`) are generated playlists that browse answers 404
+ * for and the music queue answers empty, so they are not treated as mixes.
+ */
+const RADIO_MIX_RE = /^RD(?:MM|AMVM)?[A-Za-z0-9_-]{11}$/;
+
+export function isRadioMix(playlistId: string): boolean {
+  return RADIO_MIX_RE.test(playlistId);
+}
+
 export interface MixQueue {
   playlistId: string;
   seedVideoId: string;
@@ -513,6 +524,8 @@ export interface MixQueue {
  * two token shapes the browse path understands.
  */
 export async function musicMixQueue(playlistId: string, continuation?: string): Promise<MixQueue> {
+  if (!isRadioMix(playlistId)) throw new Error(`not a radio mix id: ${playlistId}`);
+
   const seedVideoId = playlistId.slice(-11);
   const res = await musicPost(
     "next",

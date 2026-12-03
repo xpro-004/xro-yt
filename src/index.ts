@@ -10,7 +10,7 @@ import {
 } from "./innertube.js";
 import { streamMedia } from "./stream.js";
 import { renderHome } from "./home.js";
-import { musicMixQueue } from "./music.js";
+import { isRadioMix, musicMixQueue } from "./music.js";
 import { musicRouter } from "./music-routes.js";
 import { upstreamCatalog } from "./catalog.js";
 import { docsPayload, renderDocs } from "./docs.js";
@@ -252,10 +252,14 @@ app.get("/api/playlist", async (req: Request, res: Response) => {
     const base = baseUrl(req);
     const requested = input ? parsePlaylistId(input) : undefined;
 
-    // Mixes (`RD…`) are generated per video and `/browse` rejects them with
-    // 400 INVALID_ARGUMENT, so they are served from the WEB_REMIX queue instead.
-    if (requested?.startsWith("RD")) {
+    // Radio mixes are generated per video and `/browse` rejects them with 400
+    // INVALID_ARGUMENT, so they are served from the WEB_REMIX queue instead.
+    if (requested && isRadioMix(requested)) {
       const mix = await musicMixQueue(requested, continuation);
+      if (mix.items.length === 0 && !mix.continuation) {
+        res.status(404).json({ ok: false, error: `mix ${requested} returned no tracks` });
+        return;
+      }
       const seed = mix.items[0];
       res.json({
         ok: true,

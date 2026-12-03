@@ -397,10 +397,11 @@ curl "http://localhost:8787/api/playlist?list=https://www.youtube.com/playlist?l
 A page holds about 20 items; pass `continuation` back to fetch the next page. It
 is `null` on the last page.
 
-A YouTube **Mix** (`RD…`, the id a `watch?v=X&list=RDMMX` URL carries) is
-generated per video and cannot be browsed, so it is served from the music queue
-instead. It answers with `kind: "mix"`, the `seedVideoId` the mix was built from,
-~50 tracks per page, and a `continuation` that keeps yielding more:
+A YouTube **Mix** (`RDMM…`, `RDAMVM…` or `RD…` + a video id, the id a
+`watch?v=X&list=RDMMX` URL carries) is generated per video and cannot be
+browsed, so it is served from the music queue instead. It answers with
+`kind: "mix"`, the `seedVideoId` the mix was built from, ~50 tracks per page, and
+a `continuation` that keeps yielding more:
 
 ```bash
 curl "http://localhost:8787/api/playlist?list=https://www.youtube.com/watch?v=q48cOrueUsE&list=RDMMq48cOrueUsE&start_radio=1"
