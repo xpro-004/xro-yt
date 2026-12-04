@@ -488,6 +488,81 @@ export async function musicRadio(videoId: string, continuation?: string): Promis
   return { header: parseHeader(res) ?? null, items: collectItems(res), continuation: continuationIn(res) };
 }
 
+export interface MixItem {
+  videoId: string;
+  title: string;
+  channel?: string;
+  lengthText?: string;
+  lengthSeconds: number;
+  thumbnail?: string;
+}
+
+/**
+ * Radio mixes are `RD` + optional `MM`/`AMVM` + the seed video id. Other `RD…`
+ * ids (`RDCLAK5uy_…`, `RDGMEM…`) are generated playlists that browse answers 404
+ * for and the music queue answers empty, so they are not treated as mixes.
+ */
+const RADIO_MIX_RE = /^RD(?:MM|AMVM)?[A-Za-z0-9_-]{11}$/;
+
+export function isRadioMix(playlistId: string): boolean {
+  return RADIO_MIX_RE.test(playlistId);
+}
+
+export interface MixQueue {
+  playlistId: string;
+  seedVideoId: string;
+  items: MixItem[];
+  continuation?: string;
+}
+
+/**
+ * A YouTube Mix (`RD…`) is generated per video and is not browsable: `/browse`
+ * answers 400 INVALID_ARGUMENT for it. WEB_REMIX `/next` serves the same queue
+ * through `playlistPanelRenderer`, which is what this reads. Pages 2+ arrive as
+ * `continuationContents.playlistPanelContinuation` with the same item shape, and
+ * the paging token is `nextRadioContinuationData.continuation` — neither of the
+ * two token shapes the browse path understands.
+ */
+export async function musicMixQueue(playlistId: string, continuation?: string): Promise<MixQueue> {
+  if (!isRadioMix(playlistId)) throw new Error(`not a radio mix id: ${playlistId}`);
+
+  const seedVideoId = playlistId.slice(-11);
+  const res = await musicPost(
+    "next",
+    continuation ? { continuation } : { videoId: seedVideoId, playlistId: `RDAMVM${seedVideoId}` },
+  );
+
+  let panel: any;
+  walk(res, (key, node) => {
+    if (panel) return;
+    if (key === "playlistPanelRenderer" || key === "playlistPanelContinuation") panel = node;
+  });
+
+  const items: MixItem[] = [];
+  for (const entry of panel?.contents ?? []) {
+    const v = entry?.playlistPanelVideoRenderer;
+    if (!v?.videoId) continue;
+    const lengthText = textOf(v.lengthText);
+    const thumbs = v.thumbnail?.thumbnails;
+    items.push({
+      videoId: v.videoId,
+      title: textOf(v.title),
+      channel: textOf(v.shortBylineText) || textOf(v.longBylineText) || undefined,
+      lengthText: lengthText || undefined,
+      lengthSeconds: durationToSeconds(lengthText),
+      thumbnail: Array.isArray(thumbs) && thumbs.length > 0 ? thumbs[thumbs.length - 1]?.url : undefined,
+    });
+  }
+
+  let next: string | undefined;
+  walk(panel?.continuations ?? {}, (key, node) => {
+    if (next) return;
+    if (key === "nextRadioContinuationData" && node?.continuation) next = node.continuation;
+  });
+
+  return { playlistId, seedVideoId, items, continuation: next };
+}
+
 /** Resolve and fetch lyrics for a track (the `next` panel exposes an `MPLYt…` tab). */
 export async function musicLyrics(videoId: string): Promise<{ lyrics: string | null; browseId: string | null }> {
   const panel = await musicPost("next", { videoId });

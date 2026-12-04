@@ -10,6 +10,7 @@ import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { setTimeout as sleep } from "node:timers/promises";
+import { isRadioMix, musicMixQueue } from "../dist/music.js";
 
 const PORT = Number(process.env.TEST_PORT ?? process.env.PORT ?? 8799);
 const BASE = `http://127.0.0.1:${PORT}`;
@@ -101,12 +102,145 @@ test("GET /api/search type=playlist returns playlist fields", async () => {
   assert.ok(p, "a playlist result is present");
   assert.ok(p.playlistId);
   assert.ok(p.url.includes("list="));
+  assert.ok(p.playlistUrl.includes("/api/playlist?list="), "playlist resolves through this API");
 });
 
 test("GET /api/search type=all mixes result kinds", async () => {
-  const { body } = await j("/api/search?q=tahsan&type=all");
+  const { body } = await j("/api/search?q=lofi+hip+hop&type=all");
   assert.equal(body.ok, true);
   assert.ok(body.count > 0);
+  const kinds = new Set(body.results.map((r) => r.kind));
+  // VISIONOS returns only one kind per request, so `all` fans out and merges.
+  assert.ok(kinds.has("video"), "videos present");
+  assert.ok(kinds.has("playlist"), "playlists present");
+  assert.ok(body.continuations, "per-type continuations are exposed");
+});
+
+test("GET /api/playlist resolves a playlist to its videos", async () => {
+  const { status, body } = await j("/api/playlist?list=PLfzxR9TEHkQfFPjC1wfveaO1r81gx-6eL");
+  assert.equal(status, 200);
+  assert.equal(body.ok, true);
+  assert.equal(body.playlistId, "PLfzxR9TEHkQfFPjC1wfveaO1r81gx-6eL");
+  assert.ok(body.title, "playlist title");
+  assert.ok(body.count > 0, "has items");
+  const first = body.items[0];
+  assert.match(first.videoId, /^[A-Za-z0-9_-]{11}$/);
+  assert.equal(first.index, 1);
+  assert.ok(first.lengthSeconds > 0, "duration parsed");
+  assert.ok(first.infoUrl.includes("/api/info?v="));
+  assert.ok(first.downloadUrl.includes("/api/link?v="));
+});
+
+test("GET /api/playlist accepts a full playlist URL", async () => {
+  const url = encodeURIComponent("https://www.youtube.com/playlist?list=PLfzxR9TEHkQfFPjC1wfveaO1r81gx-6eL");
+  const { status, body } = await j(`/api/playlist?list=${url}`);
+  assert.equal(status, 200);
+  assert.equal(body.playlistId, "PLfzxR9TEHkQfFPjC1wfveaO1r81gx-6eL");
+  assert.ok(body.count > 0);
+});
+
+test("GET /api/playlist paginates with continuation", async () => {
+  // A large playlist: the first page holds 20 items, so a token must come back.
+  const first = await j("/api/playlist?list=PLHD44KRu8Ods");
+  assert.equal(first.status, 200);
+  assert.ok(first.body.continuation, "first page offers a continuation");
+
+  const next = await j(
+    `/api/playlist?list=PLHD44KRu8Ods&continuation=${encodeURIComponent(first.body.continuation)}`,
+  );
+  assert.equal(next.status, 200);
+  assert.ok(next.body.count > 0, "second page has items");
+
+  const firstIds = new Set(first.body.items.map((i) => i.videoId));
+  assert.ok(
+    next.body.items.every((i) => !firstIds.has(i.videoId)),
+    "second page does not repeat the first",
+  );
+});
+
+test("only radio mix ids are treated as mixes", () => {
+  for (const id of ["RDMMq48cOrueUsE", "RDAMVMq48cOrueUsE", "RDq48cOrueUsE"]) {
+    assert.equal(isRadioMix(id), true, id);
+  }
+  // Generated playlists share the RD prefix but are not radio mixes.
+  for (const id of ["RDCLAK5uy_lM5QCyFqxKE1FSEm4F8c-7mXrQqQ0mB1A", "RDGMEMJQXQANmpChBlyGfDg"]) {
+    assert.equal(isRadioMix(id), false, id);
+  }
+  for (const id of ["PLfzxR9TEHkQfFPjC1wfveaO1r81gx-6eL", "UUinqfJ9-v5-HHqTskU2LlIw", "RDMM"]) {
+    assert.equal(isRadioMix(id), false, id);
+  }
+});
+
+test("a non-mix id is refused by the queue", async () => {
+  await assert.rejects(
+    () => musicMixQueue("RDCLAK5uy_lM5QCyFqxKE1FSEm4F8c-7mXrQqQ0mB1A"),
+    /not a radio mix id/,
+  );
+});
+
+test("GET /api/playlist rejects a missing and an unparseable id", async () => {
+  const missing = await j("/api/playlist");
+  assert.equal(missing.status, 400);
+  assert.equal(missing.body.ok, false);
+
+  const bogus = await j("/api/playlist?list=not-a-playlist-id");
+  assert.equal(bogus.status, 502);
+  assert.equal(bogus.body.ok, false);
+});
+
+test("GET /api/playlist resolves a YouTube Mix from a watch URL", async () => {
+  const watch = encodeURIComponent(
+    "https://www.youtube.com/watch?v=q48cOrueUsE&list=RDMMq48cOrueUsE&start_radio=1",
+  );
+  const { status, body } = await j(`/api/playlist?list=${watch}`);
+  assert.equal(status, 200);
+  assert.equal(body.ok, true);
+  assert.equal(body.kind, "mix");
+  assert.equal(body.playlistId, "RDMMq48cOrueUsE");
+  assert.equal(body.seedVideoId, "q48cOrueUsE");
+  assert.ok(body.count > 20, "mix queue is longer than one screen");
+  assert.ok(body.continuation, "mix offers a continuation");
+  assert.equal(body.items[0].videoId, "q48cOrueUsE", "seed video leads the queue");
+  assert.ok(body.items[0].lengthSeconds > 0, "duration parsed");
+  assert.match(body.items[0].thumbnail, /^https:/);
+});
+
+test("GET /api/playlist pages a mix", async () => {
+  const first = await j("/api/playlist?list=RDMMq48cOrueUsE");
+  assert.equal(first.status, 200);
+  assert.ok(first.body.continuation);
+
+  const next = await j(
+    `/api/playlist?list=RDMMq48cOrueUsE&continuation=${encodeURIComponent(first.body.continuation)}`,
+  );
+  assert.equal(next.status, 200);
+  assert.equal(next.body.kind, "mix");
+  assert.ok(next.body.count > 0);
+
+  // A mix is randomised per request, so pages overlap by design; a continuation
+  // only has to keep producing tracks, not disjoint ones.
+  const firstIds = new Set(first.body.items.map((i) => i.videoId));
+  assert.ok(
+    next.body.items.some((i) => !firstIds.has(i.videoId)),
+    "second page brings tracks the first page did not have",
+  );
+});
+
+test("GET /api/info detects a playlist carried in a watch URL", async () => {
+  const watch = encodeURIComponent(
+    "https://www.youtube.com/watch?v=THh4fT0O7IY&list=PLfzxR9TEHkQfFPjC1wfveaO1r81gx-6eL",
+  );
+  const { body } = await j(`/api/info?v=${watch}`);
+  assert.equal(body.ok, true);
+  assert.equal(body.playlistId, "PLfzxR9TEHkQfFPjC1wfveaO1r81gx-6eL");
+  assert.ok(body.playlistUrl.includes("/api/playlist?list="));
+});
+
+test("GET /api/info omits the playlist for a bare video", async () => {
+  const { body } = await j("/api/info?v=THh4fT0O7IY");
+  assert.equal(body.ok, true);
+  assert.equal(body.playlistId, undefined);
+  assert.equal(body.playlistUrl, undefined);
 });
 
 test("GET /api/search rejects a bad type and a missing query", async () => {

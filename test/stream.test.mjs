@@ -93,7 +93,13 @@ after(async () => {
  * streamMedia directly through a small response harness. That keeps them fast
  * and deterministic while still exercising the real chunked range logic against
  * a real origin server.
+ *
+ * streamMedia talks to a 127.0.0.1 origin, which a SOCKS proxy cannot reach, so
+ * the import must see an empty PROXY regardless of the caller's environment
+ * (e.g. a WARP proxy exported for the network tests).
  */
+process.env.PROXY = "";
+process.env.HTTPS_PROXY = "";
 const { streamMedia } = await import("../dist/stream.js");
 
 function harness() {

@@ -1,8 +1,16 @@
 import express, { type Request, type Response } from "express";
 import { config } from "./config.js";
-import { getVideoInfo, searchYouTube, type FormatInfo, type SearchType } from "./innertube.js";
+import {
+  browsePlaylist,
+  getVideoInfo,
+  parsePlaylistId,
+  searchYouTube,
+  type FormatInfo,
+  type SearchType,
+} from "./innertube.js";
 import { streamMedia } from "./stream.js";
 import { renderHome } from "./home.js";
+import { isRadioMix, musicMixQueue } from "./music.js";
 import { musicRouter } from "./music-routes.js";
 import { upstreamCatalog } from "./catalog.js";
 import { docsPayload, renderDocs } from "./docs.js";
@@ -82,6 +90,7 @@ app.get("/api", (_req, res) => {
       "GET /api/doc",
       "GET /api/search?q=",
       "GET /api/info?v=",
+      "GET /api/playlist?list=",
       "GET /api/link?v=",
       "GET /api/download?v=&itag=",
       "GET /api/music/search?q=&type=",
@@ -138,6 +147,9 @@ app.get("/api/info", async (req: Request, res: Response) => {
     const base = baseUrl(req);
     const kind = req.query.format ? String(req.query.format) : undefined;
     const maxHeight = req.query.maxHeight ? Number(req.query.maxHeight) : undefined;
+    // The player response carries no playlist id, so it can only come from the
+    // URL the caller passed (watch?v=X&list=Y) or an explicit ?list=.
+    const playlistId = parsePlaylistId(String(req.query.list ?? input));
 
     let formats = info.formats;
     if (kind) formats = formats.filter((f) => f.kind === kind);
@@ -152,6 +164,8 @@ app.get("/api/info", async (req: Request, res: Response) => {
         lengthSeconds: info.lengthSeconds,
         viewCount: info.viewCount,
       },
+      playlistId,
+      playlistUrl: playlistId ? `${base}/api/playlist?list=${encodeURIComponent(playlistId)}` : undefined,
       hlsManifestUrl: info.hlsManifestUrl,
       dashManifestUrl: info.dashManifestUrl,
       expiresInSeconds: info.expiresInSeconds,
@@ -198,7 +212,12 @@ app.get("/api/search", async (req: Request, res: Response) => {
         };
       }
       if (r.kind === "playlist") {
-        return { ...r, url: `https://www.youtube.com/playlist?list=${r.playlistId}` };
+        return {
+          ...r,
+          url: `https://www.youtube.com/playlist?list=${r.playlistId}`,
+          /** Playlist contents, resolved by this API. */
+          playlistUrl: `${base}/api/playlist?list=${encodeURIComponent(r.playlistId)}`,
+        };
       }
       return { ...r, url: `https://www.youtube.com/channel/${r.channelId}` };
     });
@@ -209,7 +228,86 @@ app.get("/api/search", async (req: Request, res: Response) => {
       type: search.type,
       count: results.length,
       continuation: search.continuation ?? null,
+      continuations: search.continuations ?? null,
       results,
+    });
+  } catch (err) {
+    res.status(502).json({ ok: false, error: String(err instanceof Error ? err.message : err) });
+  }
+});
+
+/**
+ * GET /api/playlist?list=<id|url>[&continuation=<token>]
+ * Resolves a playlist (or an album / mix) to its videos. Accepts a bare id,
+ * any URL carrying `list=`, or a `/playlist?list=` link.
+ */
+app.get("/api/playlist", async (req: Request, res: Response) => {
+  const input = String(req.query.list ?? req.query.id ?? req.query.playlistId ?? "").trim();
+  const continuation = req.query.continuation ? String(req.query.continuation) : undefined;
+  if (!input && !continuation) {
+    res.status(400).json({ ok: false, error: "missing query param: list" });
+    return;
+  }
+  try {
+    const base = baseUrl(req);
+    const requested = input ? parsePlaylistId(input) : undefined;
+
+    // Radio mixes are generated per video and `/browse` rejects them with 400
+    // INVALID_ARGUMENT, so they are served from the WEB_REMIX queue instead.
+    if (requested && isRadioMix(requested)) {
+      const mix = await musicMixQueue(requested, continuation);
+      if (mix.items.length === 0 && !mix.continuation) {
+        res.status(404).json({ ok: false, error: `mix ${requested} returned no tracks` });
+        return;
+      }
+      const seed = mix.items[0];
+      res.json({
+        ok: true,
+        kind: "mix",
+        playlistId: requested,
+        seedVideoId: mix.seedVideoId,
+        title: seed ? `Mix - ${seed.title}` : "YouTube Mix",
+        url: `https://www.youtube.com/watch?v=${mix.seedVideoId}&list=${requested}`,
+        count: mix.items.length,
+        continuation: mix.continuation ?? null,
+        items: mix.items.map((v, i) => ({
+          kind: "playlistVideo" as const,
+          index: i + 1,
+          ...v,
+          url: `https://www.youtube.com/watch?v=${v.videoId}&list=${requested}`,
+          infoUrl: `${base}/api/info?v=${encodeURIComponent(v.videoId)}`,
+          downloadUrl: `${base}/api/link?v=${encodeURIComponent(v.videoId)}`,
+          audioUrl: `${base}/api/link?v=${encodeURIComponent(v.videoId)}&format=audio`,
+        })),
+      });
+      return;
+    }
+
+    const pl = await browsePlaylist(input, continuation);
+    if (pl.items.length === 0 && !pl.continuation) {
+      res.status(404).json({ ok: false, error: `no videos found for playlist ${pl.playlistId}` });
+      return;
+    }
+    res.json({
+      ok: true,
+      playlistId: pl.playlistId,
+      title: pl.title,
+      owner: pl.owner,
+      ownerId: pl.ownerId,
+      videoCount: pl.videoCount,
+      videoCountText: pl.videoCountText,
+      description: pl.description,
+      thumbnail: pl.thumbnail,
+      url: `https://www.youtube.com/playlist?list=${pl.playlistId}`,
+      count: pl.items.length,
+      continuation: pl.continuation ?? null,
+      items: pl.items.map((v) => ({
+        ...v,
+        url: `https://www.youtube.com/watch?v=${v.videoId}&list=${pl.playlistId}`,
+        infoUrl: `${base}/api/info?v=${encodeURIComponent(v.videoId)}&list=${encodeURIComponent(pl.playlistId)}`,
+        downloadUrl: `${base}/api/link?v=${encodeURIComponent(v.videoId)}`,
+        audioUrl: `${base}/api/link?v=${encodeURIComponent(v.videoId)}&format=audio`,
+      })),
     });
   } catch (err) {
     res.status(502).json({ ok: false, error: String(err instanceof Error ? err.message : err) });
@@ -232,6 +330,7 @@ app.get("/api/link", async (req: Request, res: Response) => {
     const itag = req.query.itag ? Number(req.query.itag) : undefined;
     const wantKind = req.query.format ? String(req.query.format) : "video";
     const quality = String(req.query.quality ?? "best").toLowerCase();
+    const playlistId = parsePlaylistId(String(req.query.list ?? input));
 
     // Copy: this array is sorted below and getVideoInfo() hands out a cached,
     // shared VideoInfo, so sorting in place would reorder it for every caller.
@@ -269,6 +368,8 @@ app.get("/api/link", async (req: Request, res: Response) => {
         author: info.author,
         lengthSeconds: info.lengthSeconds,
       },
+      playlistId,
+      playlistUrl: playlistId ? `${base}/api/playlist?list=${encodeURIComponent(playlistId)}` : undefined,
       expiresInSeconds: info.expiresInSeconds,
       selected: {
         video: chosen ? fmtPublic(base, info, chosen) : null,
@@ -345,6 +446,7 @@ app.use((req, res) => {
       "GET /api/doc",
       "GET /api/search?q=",
       "GET /api/info?v=",
+      "GET /api/playlist?list=",
       "GET /api/link?v=",
       "GET /api/download?v=&itag=",
       "GET /api/music/search?q=&type=",

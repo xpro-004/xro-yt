@@ -34,7 +34,11 @@ catalogue.
 - `npm run typecheck` — `tsc --noEmit`
 
 Tests need network egress. On a datacenter host set `PROXY` (SOCKS5) or the
-signed googlevideo URLs 403.
+signed googlevideo URLs 403. Note `PROXY` also reaches the in-process imports in
+`test/stream.test.mjs`; that file clears `PROXY` before importing `dist/stream.js`
+so its `127.0.0.1` origin stays reachable. Do not set `PORT` when running the full
+suite — `api.test.mjs` and `music.test.mjs` both fall back to `PORT` and would
+fight over the same port; use `TEST_PORT` / `MUSIC_TEST_PORT` if you must.
 
 ## Architecture
 
@@ -114,6 +118,19 @@ Routes: `GET /`, `/health`, `/api`, `/api/doc`, `/api/search?q=&type=&continuati
   lives at `playlistItemData.videoId` (there is **no** `watchEndpoint` on the
   row). youtube.com (WEB) playlists now use `lockupViewModel` with `contentId`
   as the video id — `playlistVideoRenderer` is empty.
+- **Mixes are not browsable**: `/browse` answers 400 INVALID_ARGUMENT for every
+  `RD` variant (VL+RD, RD alone, VL+RDMM). The queue only exists on WEB_REMIX
+  `/next`, keyed by `RDAMVM<videoId>` — the `RDMM<videoId>` id a `watch?v=…&list=`
+  URL carries returns a **single** item, so the seed id is re-keyed before the
+  call. Page 1 arrives as `playlistPanelRenderer`, pages 2+ as
+  `continuationContents.playlistPanelContinuation`, and the paging token is
+  `nextRadioContinuationData.continuation` — a third token shape that
+  `continuationCommandOf()` (browse) does not know about. A mix queue is
+  regenerated per request, so pages overlap by design.
+- **Not every `RD…` id is a mix**: `RDCLAK5uy_…` and `RDGMEM…` are generated
+  playlists that browse answers 404/400 for and the music queue answers empty.
+  `isRadioMix()` gates on `RD` + optional `MM`/`AMVM` + an 11-char video id;
+  matching the bare prefix silently returned `kind: "mix", count: 0`.
 - **Lyrics**: `next` exposes a "Lyrics" tab; its `browseEndpoint.browseId`
   (e.g. `MPLYt_...`) browsed back returns text in
   `musicDescriptionShelfRenderer.description`.
