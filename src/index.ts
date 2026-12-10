@@ -1,7 +1,9 @@
 import express, { type Request, type Response } from "express";
+import http from "node:http";
 import { config } from "./config.js";
 import {
   browsePlaylist,
+  flushCaches,
   getVideoInfo,
   parsePlaylistId,
   searchYouTube,
@@ -463,11 +465,45 @@ app.use((req, res) => {
   });
 });
 
+/**
+ * Loopback-only control listener. The WARP rotation loop POSTs /rotate after it
+ * re-registers the tunnel so cached signed URLs and the visitor token (both
+ * bound to the previous egress IP) are discarded. Bound to 127.0.0.1 and
+ * disabled when ADMIN_PORT=0, so it is never reachable from outside the host.
+ */
+function startAdminListener(): void {
+  if (config.adminPort <= 0) return;
+  const admin = http.createServer((req, res) => {
+    res.setHeader("Content-Type", "application/json");
+    if (req.method === "POST" && req.url === "/rotate") {
+      flushCaches();
+      res.statusCode = 200;
+      res.end(JSON.stringify({ ok: true, flushed: true }));
+      return;
+    }
+    if (req.method === "GET" && req.url === "/health") {
+      res.statusCode = 200;
+      res.end(JSON.stringify({ ok: true }));
+      return;
+    }
+    res.statusCode = 404;
+    res.end(JSON.stringify({ ok: false, error: "not found" }));
+  });
+  admin.on("error", (err) => {
+    console.error(`admin listener on ${config.adminHost}:${config.adminPort} failed: ${String(err)}`);
+  });
+  admin.listen(config.adminPort, config.adminHost, () => {
+    console.log(`  admin  : http://${config.adminHost}:${config.adminPort} (loopback)`);
+  });
+}
+
 app.listen(config.port, config.host, () => {
   console.log(`vidmate-yt-api listening on http://${config.host}:${config.port}`);
   console.log(`  client : ${config.client.clientName} ${config.client.clientVersion} (name ${config.client.clientNameHeader})`);
   console.log(`  proxy  : ${config.proxy || "direct"}`);
   console.log(`  host   : ${config.hosts[0]}`);
 });
+
+startAdminListener();
 
 export default app;

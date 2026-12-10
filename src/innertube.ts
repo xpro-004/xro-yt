@@ -639,6 +639,16 @@ function cacheSet(videoId: string, value: VideoInfo): void {
 }
 
 /**
+ * Drop every cached upstream artifact. Called after the egress IP rotates:
+ * signed media URLs are bound to the IP that minted them and the visitor token
+ * belongs to the old tunnel, so both are unusable once WARP re-registers.
+ */
+export function flushCaches(): void {
+  visitorCache = undefined;
+  infoCache.clear();
+}
+
+/**
  * Call the InnerTube player API with the configured client and return parsed
  * video info plus per-format direct media URLs.
  */

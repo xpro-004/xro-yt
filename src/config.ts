@@ -35,6 +35,14 @@ export const config = {
   retries: Number(process.env.RETRIES ?? 6),
 
   /**
+   * Loopback-only control listener. Used by the WARP rotation loop to flush the
+   * visitor/player caches after the egress IP changes, since signed media URLs
+   * and the visitor token belong to the old IP. `0` disables the listener.
+   */
+  adminHost: process.env.ADMIN_HOST ?? "127.0.0.1",
+  adminPort: Number(process.env.ADMIN_PORT ?? 0),
+
+  /**
    * Idle timeout for a single media range request (ms). googlevideo often
    * accepts a request and then sends nothing; without a deadline that request
    * pins the response open forever.

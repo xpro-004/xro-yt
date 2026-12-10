@@ -10,6 +10,10 @@ services:
       # usque binds SOCKS5 on loopback inside the container.
       PROXY: "socks5://127.0.0.1:40000"
       WARP_CONFIG: "/data/warp.json"
+      # Re-register WARP every 4h to mint a new egress IP; flush the server's
+      # cached signed URLs via the loopback admin port afterwards.
+      WARP_ROTATE_INTERVAL: "14400"
+      ADMIN_PORT: "8788"
     volumes:
       - warp-data:/data
     # The MASQUE/QUIC handshake needs the usque process to keep running; give it
