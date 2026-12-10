@@ -83,10 +83,39 @@ detects a dead QUIC tunnel and automatically falls back to HTTP/2 over TCP+TLS,
 so it works on hosts that drop UDP. Force a transport with
 `WARP_TRANSPORT=http2` (or `http3`) to skip the probe.
 
+### Automatic IP rotation (every 4h)
+
+The entrypoint re-registers the WARP device on a schedule, which mints a **new
+egress IP**:
+
+1. Every `WARP_ROTATE_INTERVAL` seconds (default `14400` = 4h) it stops usque and
+   moves the current WARP config aside.
+2. It registers a fresh WARP device (`usque register`) — a new device gets a new
+   IP — and brings the SOCKS5 tunnel back up with the same QUIC → HTTP/2
+   fallback. The new `ip=` is logged.
+3. It POSTs to the server's loopback control listener (`ADMIN_PORT`, `8788` in
+   the image) at `/rotate`, which drops the cached signed media URLs and the
+   visitor token. Both are bound to the IP that minted them, so serving them
+   after rotation would 403.
+4. If re-registration fails three times, it restores the previous device so the
+   service keeps working instead of being left without a tunnel.
+
+The Node process stays up throughout; a request caught in the few-second tunnel
+swap fails and is retried by the existing backoff. Set
+`WARP_ROTATE_INTERVAL=0` to disable rotation. Six registrations a day is well
+within Cloudflare's limits.
+
+The control listener is bound to `127.0.0.1` and is never published, so it is
+not reachable from outside the container. If you run your own rotation script
+against a non-Docker install, start the server with `ADMIN_PORT=8788` so the
+same cache flush is available.
+
 | Env var | Default | Meaning |
 |---------|---------|---------|
 | `WARP_TRANSPORT` | `auto` | `auto` \| `http3` \| `http2` |
 | `WARP_CONFIG` | `/data/warp.json` | where the WARP device config lives |
+| `WARP_ROTATE_INTERVAL` | `14400` | seconds between WARP re-registrations; `0` disables |
+| `ADMIN_PORT` | `8788` (image) | loopback control port used to flush caches after rotation |
 
 | Build arg | Default | Meaning |
 |-----------|---------|---------|
@@ -124,6 +153,9 @@ Leave `WARP_TRANSPORT=auto` — it will use QUIC where allowed and TCP elsewhere
 | `MUSIC_USER_AGENT` | Chrome UA | User-Agent sent to the music host |
 | `TIMEOUT_MS` | `30000` | Per-request timeout for API calls |
 | `RETRIES` | `6` | Player-call retry count |
+| `WARP_ROTATE_INTERVAL` | `14400` | Seconds between WARP re-registrations (new egress IP); `0` disables rotation |
+| `ADMIN_HOST` | `127.0.0.1` | Interface for the loopback control listener |
+| `ADMIN_PORT` | `0` (Docker image: `8788`) | Port for the loopback control listener; `0` disables it |
 
 ## Conventions
 

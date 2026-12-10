@@ -114,6 +114,15 @@ Routes: `GET /`, `/health`, `/api`, `/api/doc`, `/api/search?q=&type=&continuati
   https://api.cloudflare.com/cdn-cgi/trace` (`warp=on`, `ip=` is the WARP IP
   that the signed googlevideo URL's `ip=` param must match). With WARP the full
   suite passes: `PROXY=… npm test`.
+- **IP rotation**: `docker/entrypoint.sh` re-registers WARP every
+  `WARP_ROTATE_INTERVAL` (default 14400s = 4h) to mint a new egress IP. The
+  signed URLs and visitor token are bound to the old IP, so after a successful
+  rotation it POSTs the loopback admin listener (`ADMIN_PORT`, image default
+  8788) at `/rotate`; `flushCaches()` in `innertube.ts` drops `visitorCache` and
+  `infoCache`. The admin listener binds `127.0.0.1` only and is disabled when
+  `ADMIN_PORT=0` (the default outside Docker, which also keeps parallel test
+  servers from colliding). If all three re-register attempts fail the old config
+  is restored so the tunnel stays up.
 - **Playlist rows**: YTM uses `musicResponsiveListItemRenderer` and the video id
   lives at `playlistItemData.videoId` (there is **no** `watchEndpoint` on the
   row). youtube.com (WEB) playlists now use `lockupViewModel` with `contentId`
