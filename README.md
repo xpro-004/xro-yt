@@ -161,7 +161,11 @@ Leave `WARP_TRANSPORT=auto` — it will use QUIC where allowed and TCP elsewhere
 
 - Every JSON response carries `ok: true|false`. Failures also carry `error`.
 - Upstream/parse failures return **502**; bad input returns **400**; a missing
-  format returns **404**.
+  format returns **404**. A **503** with `Retry-After: 30` means googlevideo is
+  refusing the server's egress IP and a new one could not be brought up in
+  time — retry. Media requests normally recover from that on their own: the
+  server re-mints the signed URL, then asks for a new WARP IP and resumes the
+  same response.
 - Any `/api/*` route opened in a browser (i.e. `Accept: text/html`) **without**
   its required params shows the UI page instead of an error. Add `?json` to
   force JSON.
@@ -195,7 +199,14 @@ Each format row offers a **Direct URL** (with a Copy button), a **Download** lin
   "clientVersion": "1.02",
   "musicClient": "WEB_REMIX",
   "proxy": "socks5://127.0.0.1:40000",
-  "host": "https://<upstream-host>"
+  "host": "https://<upstream-host>",
+  "media": {
+    "stalls": 0,
+    "lastStallAt": null,
+    "lastReason": null,
+    "rotations": 0,
+    "lastRotateRequestAt": null
+  }
 }
 ```
 
@@ -224,7 +235,7 @@ curl "http://localhost:8787/api/doc?json"
   "base": "http://localhost:8787",
   "conventions": {
     "success": "Every JSON response carries \"ok\": true.",
-    "failure": "\"ok\": false with an \"error\" string. Status 400 bad input, 404 no match, 502 upstream failure.",
+    "failure": "\"ok\": false with an \"error\" string. Status 400 bad input, 404 no match, 502 upstream failure, 503 throttled egress (retry after the WARP IP rotates).",
     "auth": "No API key. The server holds the upstream keys; clients only need the base URL.",
     "network": "Raw directUrl links are bound to this server's egress IP, so stream through /api/download instead."
   },

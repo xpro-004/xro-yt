@@ -588,7 +588,7 @@ const RECIPES = [
 
 const CONVENTIONS = {
   success: 'Every JSON response carries "ok": true.',
-  failure: '"ok": false with an "error" string. Status 400 bad input, 404 no match, 502 upstream failure.',
+  failure: '"ok": false with an "error" string. Status 400 bad input, 404 no match, 502 upstream failure, 503 throttled egress (retry after the WARP IP rotates).',
   auth: "No API key. The server holds the upstream keys; clients only need the base URL.",
   network:
     "The server reaches YouTube through a proxy. Raw directUrl links are bound to that egress IP, so stream through /api/download instead.",
@@ -743,7 +743,7 @@ export function renderDocs(base: string): string {
   <h2 id="start">Getting started</h2>
   <div class="card"><div class="grid">
     <div class="kv"><b>Success</b>Every JSON response carries <code>"ok": true</code>.</div>
-    <div class="kv"><b>Failure</b><code>"ok": false</code> plus <code>"error"</code>. 400 bad input, 404 no match, 502 upstream failure.</div>
+    <div class="kv"><b>Failure</b><code>"ok": false</code> plus <code>"error"</code>. 400 bad input, 404 no match, 502 upstream failure, 503 throttled egress (retry shortly).</div>
     <div class="kv"><b>Auth</b>None. The server holds the upstream keys; you only need the base URL.</div>
     <div class="kv"><b>Formats</b>Browser gets a page here; add <code>?json</code> for JSON. Other routes answer JSON.</div>
   </div></div>

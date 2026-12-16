@@ -4,7 +4,9 @@ Base URL: `http://<host>:8787` (override with `PORT` / `HOST`).
 
 Every JSON response carries `ok: true|false`; failures also carry `error`.
 Status codes: **400** bad input, **404** nothing matched, **502** upstream or
-parse failure. Any `/api/*` route opened in a browser (`Accept: text/html`)
+parse failure, **503** googlevideo is refusing the egress IP and a new one could
+not be brought up in time (`Retry-After: 30`; media requests otherwise recover
+in place by re-minting the URL and rotating the egress). Any `/api/*` route opened in a browser (`Accept: text/html`)
 without its required params shows the UI page — add `?json` to force JSON.
 
 `v` / `id` accepts a bare id or a full URL (`watch?v=`, `youtu.be/…`,
@@ -26,7 +28,9 @@ link/id loads that video's formats. `GET /?v=<id|url>` pre-loads a video.
 ### `GET /health`
 ```json
 { "ok": true, "uptimeSeconds": 7, "client": "VISIONOS",
-  "clientVersion": "1.02", "musicClient": "WEB_REMIX", "proxy": "socks5://…", "host": "https://youtubei.googleapis.com" }
+  "clientVersion": "1.02", "musicClient": "WEB_REMIX", "proxy": "socks5://…", "host": "https://youtubei.googleapis.com",
+  "media": { "stalls": 0, "lastStallAt": null, "lastReason": null,
+             "rotations": 0, "lastRotateRequestAt": null } }
 ```
 
 ### `GET /api/doc[?json]`

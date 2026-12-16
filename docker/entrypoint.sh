@@ -164,12 +164,25 @@ rotate_warp() {
 }
 
 rotation_loop() {
-  if [[ "$ROTATE_INTERVAL" -le 0 ]]; then
-    log "WARP IP rotation disabled (WARP_ROTATE_INTERVAL=0)"
-    return 0
-  fi
-  while sleep "$ROTATE_INTERVAL"; do
-    rotate_warp || log "rotation failed — keeping the current tunnel"
+  # The app writes this file when media ranges stop being served; a throttled
+  # egress IP can only be fixed by coming up on a new one. Polled rather than
+  # inotify'd because the file may be created between polls.
+  local request_file="${WARP_ROTATE_REQUEST_FILE:-/tmp/warp-rotate-request}"
+  local waited=0
+  while sleep 5; do
+    if [[ -s "$request_file" ]]; then
+      log "rotation requested by the app: $(cat "$request_file" 2>/dev/null || true)"
+      rm -f "$request_file" || true
+      rotate_warp || log "requested rotation failed — keeping the current tunnel"
+      waited=0
+      continue
+    fi
+    [[ "$ROTATE_INTERVAL" -gt 0 ]] || continue
+    waited=$((waited + 5))
+    if [[ "$waited" -ge "$ROTATE_INTERVAL" ]]; then
+      rotate_warp || log "rotation failed — keeping the current tunnel"
+      waited=0
+    fi
   done
 }
 

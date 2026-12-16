@@ -51,6 +51,8 @@ fight over the same port; use `TEST_PORT` / `MUSIC_TEST_PORT` if you must.
 - `src/catalog.ts` — `GET /api` upstream-API catalogue.
 - `src/docs.ts` — `GET /api/doc` API reference (page + JSON).
 - `src/stream.ts` — 4 MiB Range-chunked proxying of a signed media URL.
+- `src/warp.ts` — media-stall tracking; writes the rotation-request file that
+  makes the container re-register WARP when the egress IP is throttled.
 - `src/home.ts` — HTML UI served at `/`.
 - `src/index.ts` — Express routes and error handling.
 
@@ -143,6 +145,35 @@ Routes: `GET /`, `/health`, `/api`, `/api/doc`, `/api/search?q=&type=&continuati
 - **Lyrics**: `next` exposes a "Lyrics" tab; its `browseEndpoint.browseId`
   (e.g. `MPLYt_...`) browsed back returns text in
   `musicDescriptionShelfRenderer.description`.
+- **A throttled egress IP serves only the CDN-cached prefix of every media file.**
+  Symptom: `/api/download` answers 206 for the head of the file and then 502
+  `upstream media unavailable` (or drops the socket mid-stream) for anything past
+  a per-file boundary — ~1 MB of a 5.7 MB audio, ~17 MB of a 98 MB 1080p — while
+  `/api/search` and `/api/info` keep working. The boundary differs per format, so
+  it reads like a size bug but is not: the player response is fine and every
+  range inside the prefix is served. Verified 2026-12-16 against the Render
+  deployment (egress `104.28.233.155`): refused at 20% of the file; the same
+  code through two freshly registered WARP devices streamed 99% of the file with
+  no failures. So do not "fix" range parsing — get a new egress IP.
+  A refused range escalates inside the same response: `stream.ts` re-mints the
+  signed URL once (`refresh` → `invalidateVideo` + `getVideoInfo`), and if that
+  is refused too it calls `requestRotation`, which writes `WARP_ROTATE_REQUEST_FILE`
+  (`/tmp/warp-rotate-request`), then polls: re-mint the URL and retry the exact
+  range that failed, for up to `MEDIA_RECOVERY_MS` (60 s, every
+  `MEDIA_RECOVERY_POLL_MS` = 3 s), and resume at that offset when it lands — so
+  the download finishes instead of failing. Do **not** use the egress address as
+  the readiness signal: WARP hands out several addresses at once (the `ip=`
+  inside a signed URL often differs from the one a trace request reports), and
+  an address can serve the CDN's cached prefix while the origin still refuses
+  everything past it. Only a range that comes back counts. `docker/entrypoint.sh` polls the
+  file every 5 s and rotates immediately (flushing caches via the admin
+  `/rotate` POST); rotation is rate-limited to once a minute and concurrent
+  stalls share one. Only when no range lands within 60 s does `/api/download`
+  answer 503 + `Retry-After: 30` (or truncate, if headers were already sent). `/health` exposes `media:
+  { stalls, lastStallAt, lastReason, rotations,
+  lastRotateRequestAt }`. Cloudflare hands out a *different* egress address on most reconnects
+  (215.219 → 247.219 → 215.220 observed); `rotate_warp` retries up to 3× when it
+  lands on the same one and flushes the player caches on success.
 - **JS bundles**: `youtube.player.web_20261115_00_RC00`, `signatureTimestamp`
   20770, identical base.js for youtube.com and music.youtube.com
   (md5 `1fb4b04bcd85d70e15e02fe29100c78b`). `signatureCipher` appears only in a
