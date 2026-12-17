@@ -649,17 +649,30 @@ export function flushCaches(): void {
 }
 
 /**
+ * Forget one cached player response so the next `getVideoInfo` mints fresh
+ * signed URLs. Used when a media range is refused: the URL may belong to a
+ * tunnel that has since been replaced.
+ */
+export function invalidateVideo(rawIdOrUrl: string): void {
+  infoCache.delete(parseVideoId(rawIdOrUrl));
+}
+
+/**
  * Call the InnerTube player API with the configured client and return parsed
  * video info plus per-format direct media URLs.
  */
-export async function getVideoInfo(rawIdOrUrl: string): Promise<VideoInfo> {
+export async function getVideoInfo(
+  rawIdOrUrl: string,
+  opts: { retries?: number } = {},
+): Promise<VideoInfo> {
   const videoId = parseVideoId(rawIdOrUrl);
 
   const cached = cacheGet(videoId);
   if (cached) return cached;
 
+  const retries = Math.max(1, opts.retries ?? config.retries);
   let lastErr: unknown;
-  for (let attempt = 1; attempt <= config.retries; attempt++) {
+  for (let attempt = 1; attempt <= retries; attempt++) {
     try {
       const visitorData = await getVisitorData();
       const body = JSON.stringify({
@@ -713,5 +726,5 @@ export async function getVideoInfo(rawIdOrUrl: string): Promise<VideoInfo> {
       await new Promise((r) => setTimeout(r, 1000 * attempt));
     }
   }
-  throw new Error(`player API failed after ${config.retries} attempts: ${String(lastErr)}`);
+  throw new Error(`player API failed after ${retries} attempts: ${String(lastErr)}`);
 }

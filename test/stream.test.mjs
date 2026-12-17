@@ -15,6 +15,9 @@ const root = path.resolve(here, "..");
 
 /** Keep the stall test fast; read by config.ts when stream.js is imported. */
 process.env.CHUNK_TIMEOUT_MS = "1000";
+/** Keep the recovery tests fast; read by stream.js at import. */
+process.env.MEDIA_RECOVERY_MS = "1500";
+process.env.MEDIA_RECOVERY_POLL_MS = "20";
 
 /** 6 MiB of deterministic bytes, so short reads are detectable. */
 const MEDIA = Buffer.alloc(6 << 20);
@@ -264,6 +267,148 @@ test("streamMedia answers HEAD with headers and no body", async () => {
   assert.equal(Number(res.headers["content-length"]), MEDIA.length);
   assert.equal(res.body().length, 0);
   assert.ok(res.writableEnded);
+});
+
+/** Serves MEDIA only for URLs carrying `accept`; everything else is refused. */
+async function startRefusingOrigin(accept = "fresh=1") {
+  const server = http.createServer((req, res) => {
+    if (!req.url.includes(accept)) {
+      res.writeHead(403);
+      res.end();
+      return;
+    }
+    const range = /bytes=(\d+)-(\d*)/.exec(req.headers.range ?? "");
+    const start = range ? Number(range[1]) : 0;
+    const end = Math.min(range && range[2] ? Number(range[2]) : MEDIA.length - 1, MEDIA.length - 1);
+    const body = MEDIA.subarray(start, end + 1);
+    res.writeHead(206, {
+      "Content-Type": "video/mp4",
+      "Content-Range": `bytes ${start}-${end}/${MEDIA.length}`,
+      "Content-Length": String(body.length),
+    });
+    res.end(body);
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  return server;
+}
+
+test("streamMedia retries a refused range against a freshly minted URL", async () => {
+  // What a throttled egress looks like: the signed URL is refused, a new player
+  // response is not. One refresh must be enough to finish the download.
+  const refusing = await startRefusingOrigin();
+  const port = refusing.address().port;
+  const res = harness();
+  let refreshes = 0;
+
+  try {
+    await streamMedia(`http://127.0.0.1:${port}/videoplayback`, undefined, MEDIA.length, res, "video/mp4", false, {
+      refresh: async () => {
+        refreshes += 1;
+        return `http://127.0.0.1:${port}/videoplayback?fresh=1`;
+      },
+    });
+
+    assert.equal(refreshes, 1, "the URL is re-minted once, not once per chunk");
+    assert.equal(res.statusCode, 200);
+    assert.equal(res.body().length, MEDIA.length);
+    assert.ok(res.body().equals(MEDIA));
+  } finally {
+    refusing.close();
+  }
+});
+
+test("streamMedia recovers inside the same response when the egress is blocked", async () => {
+  // The deployed failure: the URL is fine, the address it was minted from is
+  // blocked. A new address has to be fetched and the download resumed, not
+  // handed back to the caller as an error. Only a range that comes back counts
+  // as recovery — the egress address itself is not a reliable signal.
+  const refusing = await startRefusingOrigin("v=2");
+  const port = refusing.address().port;
+  const res = harness();
+  let rotations = 0;
+  let refreshes = 0;
+
+  try {
+    await streamMedia(`http://127.0.0.1:${port}/videoplayback`, undefined, MEDIA.length, res, "video/mp4", false, {
+      // First mint is refused; every mint after the rotation is served.
+      refresh: async () => {
+        refreshes += 1;
+        return `http://127.0.0.1:${port}/videoplayback?v=${refreshes === 1 ? 1 : 2}`;
+      },
+      requestRotation: () => {
+        rotations += 1;
+      },
+      onStall: (reason) => assert.fail(`must not stall: ${reason}`),
+    });
+
+    assert.equal(rotations, 1, "one rotation request per response");
+    assert.ok(refreshes >= 2, "the URL is re-minted while polling");
+    assert.equal(res.statusCode, 200);
+    assert.equal(res.body().length, MEDIA.length);
+    assert.ok(res.body().equals(MEDIA), "the download must resume, not restart or truncate");
+  } finally {
+    refusing.close();
+  }
+});
+
+test("streamMedia gives up after the recovery budget, not before", async () => {
+  // Nothing ever recovers here: the rotation is requested once, polling runs
+  // out, and only then is the caller told.
+  const refusing = await startRefusingOrigin("never");
+  const port = refusing.address().port;
+  const res = harness();
+  let rotations = 0;
+  let refreshes = 0;
+
+  try {
+    const started = Date.now();
+    await assert.rejects(
+      () =>
+        streamMedia(`http://127.0.0.1:${port}/videoplayback`, undefined, MEDIA.length, res, "video/mp4", false, {
+          refresh: async () => {
+            refreshes += 1;
+            return `http://127.0.0.1:${port}/videoplayback?v=${refreshes}`;
+          },
+          requestRotation: () => {
+            rotations += 1;
+          },
+        }),
+      /upstream media unavailable/,
+    );
+    const elapsed = Date.now() - started;
+
+    assert.equal(rotations, 1);
+    assert.ok(refreshes > 1, "kept polling until the budget ran out");
+    assert.ok(elapsed >= 1400, `waited out the budget (${elapsed}ms)`);
+    assert.equal(res.body().length, 0);
+  } finally {
+    refusing.close();
+  }
+});
+
+test("streamMedia reports a stall when the refreshed URL is refused too", async () => {
+  const refusing = await startRefusingOrigin();
+  const port = refusing.address().port;
+  const res = harness();
+  const stalls = [];
+
+  try {
+    await assert.rejects(
+      () =>
+        streamMedia(`http://127.0.0.1:${port}/videoplayback`, undefined, MEDIA.length, res, "video/mp4", false, {
+          refresh: async () => `http://127.0.0.1:${port}/videoplayback`,
+          onStall: (reason) => stalls.push(reason),
+        }),
+      /upstream media unavailable/,
+    );
+
+    assert.equal(stalls.length, 1, "a dead egress is reported exactly once");
+    assert.match(stalls[0], /403/);
+    assert.equal(res.body().length, 0);
+  } finally {
+    refusing.close();
+  }
 });
 
 void bootServer;

@@ -50,6 +50,13 @@ export const config = {
   chunkTimeoutMs: Number(process.env.CHUNK_TIMEOUT_MS ?? 20000),
 
   /**
+   * File the server touches when media ranges keep failing, so the container's
+   * rotation loop re-registers WARP and mints a new egress IP. Empty disables
+   * the signal (outside Docker there is no tunnel to rotate).
+   */
+  rotateRequestFile: process.env.WARP_ROTATE_REQUEST_FILE ?? "",
+
+  /**
    * Client used for the player call.
    *
    * VISIONOS is the key finding: unlike IOS / ANDROID_VR / WEB, it serves the

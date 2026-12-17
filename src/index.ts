@@ -5,12 +5,14 @@ import {
   browsePlaylist,
   flushCaches,
   getVideoInfo,
+  invalidateVideo,
   parsePlaylistId,
   searchYouTube,
   type FormatInfo,
   type SearchType,
 } from "./innertube.js";
 import { streamMedia } from "./stream.js";
+import { mediaState, noteMediaStall, requestRotation } from "./warp.js";
 import { renderHome } from "./home.js";
 import { isRadioMix, musicMixQueue } from "./music.js";
 import { musicRouter } from "./music-routes.js";
@@ -68,6 +70,7 @@ app.get("/health", (_req, res) => {
     musicClient: config.music.clientName,
     proxy: config.proxy || "direct",
     host: config.hosts[0],
+    media: mediaState(),
   });
 });
 
@@ -408,6 +411,11 @@ app.get("/api/download", async (req: Request, res: Response) => {
     res.status(400).json({ ok: false, error: "missing query params: v and itag" });
     return;
   }
+  // Set when a range was refused even after re-minting the URL: the egress IP
+  // is being throttled, so the only cure is a new one (requested by
+  // noteMediaStall) and the caller should come back rather than be told the
+  // media is gone.
+  let throttled = false;
   try {
     const info = await getVideoInfo(input);
     const fmt = info.formats.find((f) => f.itag === itag);
@@ -420,10 +428,40 @@ app.get("/api/download", async (req: Request, res: Response) => {
       const safe = info.title.replace(/[^\w.\- ]+/g, "_").slice(0, 80) || info.videoId;
       res.setHeader("Content-Disposition", `attachment; filename="${safe}_${fmt.quality}_${itag}.${ext}"`);
     }
-    await streamMedia(fmt.url, req.headers.range, fmt.contentLength, res, fmt.mimeType, req.method === "HEAD");
+    await streamMedia(fmt.url, req.headers.range, fmt.contentLength, res, fmt.mimeType, req.method === "HEAD", {
+      // A refused range is often just a signed URL from a tunnel that has been
+      // replaced, so re-mint once before calling the egress dead.
+      refresh: async () => {
+        invalidateVideo(info.videoId);
+        // Short budget: while the tunnel is down every attempt fails, and the
+        // full retry chain would delay the rotation request by ~15 s.
+        const fresh = await getVideoInfo(info.videoId, { retries: 2 });
+        return fresh.formats.find((f) => f.itag === itag)?.url;
+      },
+      // Refused even on a fresh URL: googlevideo is blocking the egress at its
+      // origin. streamMedia asks for a new address and keeps polling with fresh
+      // URLs until a range lands, so the download resumes in place.
+      requestRotation: (reason) => {
+        requestRotation(reason);
+      },
+      onStall: (reason) => {
+        throttled = true;
+        noteMediaStall(`itag ${itag} of ${info.videoId}: ${reason}`);
+      },
+    });
   } catch (err) {
     if (!res.headersSent) {
-      res.status(502).json({ ok: false, error: String(err instanceof Error ? err.message : err) });
+      if (throttled) {
+        res.setHeader("Retry-After", "30");
+        res.status(503).json({
+          ok: false,
+          error:
+            "egress IP is blocked by googlevideo and a new one could not be brought up in time — retry in about 30 seconds",
+          retryAfterSeconds: 30,
+        });
+      } else {
+        res.status(502).json({ ok: false, error: String(err instanceof Error ? err.message : err) });
+      }
     } else {
       res.end();
     }
