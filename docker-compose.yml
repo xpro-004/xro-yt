@@ -7,20 +7,23 @@ services:
     environment:
       HOST: "0.0.0.0"
       PORT: "8787"
-      # usque binds SOCKS5 on loopback inside the container.
-      PROXY: "socks5://127.0.0.1:40000"
+      # direct = use the host's own egress (like a VPS/Colab).
+      # warp   = start Cloudflare WARP (usque) and route through it.
+      EGRESS_MODE: "${EGRESS_MODE:-direct}"
+      # For a clean, consistent egress set PROXY, e.g.:
+      # PROXY: "socks5://user:pass@host:port"
+      # Pin the source IP on a VPS whose public IP is on an interface:
+      # BIND_IP: "203.0.113.10"
+      # Signed-in session (clears the bot check):
+      # YT_COOKIE: "SID=...; HSID=...; SSID=...; APISID=...; SAPISID=..."
+      # External bgutil PO-token provider:
+      # POT_PROVIDER_URL: "http://bgutil:4416"
       WARP_CONFIG: "/data/warp.json"
-      # Re-register WARP every 4h to mint a new egress IP; flush the server's
-      # cached signed URLs via the loopback admin port afterwards.
-      WARP_ROTATE_INTERVAL: "14400"
+      WARP_ROTATE_INTERVAL: "0"
       ADMIN_PORT: "8788"
     volumes:
       - warp-data:/data
-    # The MASQUE/QUIC handshake needs the usque process to keep running; give it
-    # a moment on restart storms.
     restart: unless-stopped
-    # QUIC is UDP; the default bridge network handles it, but this keeps the
-    # container from being recreated on transient failures.
     healthcheck:
       test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8787/health"]
       interval: 30s

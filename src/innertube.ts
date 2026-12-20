@@ -72,6 +72,7 @@ const CLIENT_HEADERS = (visitorData: string): Record<string, string> => ({
   "X-Goog-Visitor-Id": visitorData,
   "X-Goog-Api-Format-Version": "2",
   "Accept-Language": "en-US,en;q=0.9",
+  ...(config.cookie ? { Cookie: config.cookie } : {}),
 });
 
 /** Extract a video id from a raw id or any common YouTube URL form. */
@@ -646,6 +647,7 @@ function cacheSet(videoId: string, value: VideoInfo): void {
 export function flushCaches(): void {
   visitorCache = undefined;
   infoCache.clear();
+  potCache.clear();
 }
 
 /**
@@ -655,6 +657,68 @@ export function flushCaches(): void {
  */
 export function invalidateVideo(rawIdOrUrl: string): void {
   infoCache.delete(parseVideoId(rawIdOrUrl));
+}
+
+/**
+ * Player statuses that no amount of retrying can change (the video is gone,
+ * private, age-gated, or unavailable from this egress). Retrying them just
+ * burns ~21 s of backoff before the same answer, so fail on the first response.
+ */
+const NON_RETRYABLE_STATUS = new Set([
+  "UNPLAYABLE",
+  "ERROR",
+  "PRIVATE",
+  "VIDEO_UNAVAILABLE",
+  "AGE_VERIFICATION_REQUIRED",
+  "AGE_CHECK_REQUIRED",
+  "LIVE_STREAM_OFFLINE",
+]);
+
+/** A failure a retry cannot fix; `getVideoInfo` rethrows it immediately. */
+class NonRetryableError extends Error {}
+
+/**
+ * YouTube is asking this egress address to sign in ("Sign in to confirm you're
+ * not a bot"). It is bound to the visitor token *and* the IP, so retrying on the
+ * same address is pointless — a rotation (or a signed-in session) is the cure.
+ */
+export class EgressBlockedError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "EgressBlockedError";
+  }
+}
+
+/**
+ * BotGuard PO tokens from an optional provider. They live for hours and are
+ * bound to a content id (the visitor id for web clients), so cache them; a bot
+ * check clears the cache so the retry fetches a fresh one.
+ */
+const potCache = new Map<string, { value: string; at: number }>();
+const POT_TTL_MS = 6 * 60 * 60 * 1000;
+
+async function fetchPoToken(contentBinding: string): Promise<string | undefined> {
+  if (!config.potProviderUrl) return undefined;
+  const hit = potCache.get(contentBinding);
+  if (hit && Date.now() - hit.at < POT_TTL_MS) return hit.value;
+  try {
+    const res = await requestJson<{ poToken?: string; po_token?: string }>(
+      `${config.potProviderUrl}/get_pot`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ content_binding: contentBinding }),
+        timeoutMs: Math.min(config.timeoutMs, 20000),
+      },
+    );
+    // v2 of the provider answers `poToken`; older builds answered `po_token`.
+    const token = res?.poToken || res?.po_token || undefined;
+    if (token) potCache.set(contentBinding, { value: token, at: Date.now() });
+    return token;
+  } catch {
+    // Provider unreachable: fall back to an anonymous call rather than failing.
+    return undefined;
+  }
 }
 
 /**
@@ -672,14 +736,21 @@ export async function getVideoInfo(
 
   const retries = Math.max(1, opts.retries ?? config.retries);
   let lastErr: unknown;
+  let visitorRefreshed = false;
   for (let attempt = 1; attempt <= retries; attempt++) {
     try {
       const visitorData = await getVisitorData();
+      // PO token (when a provider is configured) is what clears the bot check
+      // for anonymous clients. Modern tokens bind to the video id; set
+      // POT_CONTENT_BINDING=visitor to bind to the visitor id instead.
+      const contentBinding = config.potContentBinding === "visitor" ? visitorData : videoId;
+      const poToken = await fetchPoToken(contentBinding);
       const body = JSON.stringify({
         context: clientContext(visitorData),
         videoId,
         contentCheckOk: true,
         racyCheckOk: true,
+        ...(poToken ? { serviceIntegrityDimensions: { poToken } } : {}),
       });
 
       const pr = await requestJson<PlayerResponse>(
@@ -695,7 +766,20 @@ export async function getVideoInfo(
 
       const status = pr.playabilityStatus?.status;
       if (status && status !== "OK") {
-        throw new Error(`playabilityStatus=${status}: ${pr.playabilityStatus?.reason ?? ""}`);
+        const msg = `playabilityStatus=${status}: ${pr.playabilityStatus?.reason ?? ""}`.trim();
+        if (status === "LOGIN_REQUIRED") {
+          // Bot check: one retry with a fresh visitor token and PO token, then
+          // stop. Retrying six times on the same address only delays the fix.
+          if (!visitorRefreshed) {
+            visitorRefreshed = true;
+            visitorCache = undefined;
+            potCache.clear();
+            lastErr = new Error(msg);
+            continue;
+          }
+          throw new EgressBlockedError(msg);
+        }
+        throw NON_RETRYABLE_STATUS.has(status) ? new NonRetryableError(msg) : new Error(msg);
       }
       const sd = pr.streamingData;
       if (!sd) throw new Error("player response has no streamingData");
@@ -706,7 +790,19 @@ export async function getVideoInfo(
         .filter((f): f is FormatInfo => Boolean(f))
         .sort((a, b) => b.bitrate - a.bitrate);
 
-      if (formats.length === 0) throw new Error("no downloadable formats returned");
+      // Retrying cannot conjure formats: this is DRM-protected or live-only
+      // content (the player is OK but every format is licence-gated / SABR-only).
+      if (formats.length === 0) throw new NonRetryableError("no downloadable formats (DRM-protected or live)");
+
+      // Web-style clients only serve the media when the PO token is also on the
+      // googlevideo URL; harmless for clients that do not use it.
+      if (poToken) {
+        for (const f of formats) {
+          if (!/[?&]pot=/.test(f.url)) {
+            f.url += `${f.url.includes("?") ? "&" : "?"}pot=${encodeURIComponent(poToken)}`;
+          }
+        }
+      }
 
       const info: VideoInfo = {
         videoId,
@@ -723,6 +819,9 @@ export async function getVideoInfo(
       return info;
     } catch (err) {
       lastErr = err;
+      // Both are terminal: a retry either cannot change the answer or would
+      // replay the same bot check on the same address.
+      if (err instanceof NonRetryableError || err instanceof EgressBlockedError) throw err;
       await new Promise((r) => setTimeout(r, 1000 * attempt));
     }
   }

@@ -112,6 +112,14 @@ export interface StreamHooks {
    * response, because re-registering drops the tunnel for seconds.
    */
   requestRotation?: (reason: string) => void | Promise<void>;
+  /**
+   * Whether `requestRotation` can actually do anything. When there is no
+   * rotation target (no WARP tunnel, e.g. a bare `node dist/index.js`), the
+   * 60 s recovery poll would wait for an address that never comes, so the
+   * response should fail fast instead. Defaults to true when a
+   * `requestRotation` hook is supplied.
+   */
+  canRotate?: boolean;
   /** Called once when a range still fails after recovery is exhausted. */
   onStall?: (reason: string) => void;
 }
@@ -230,6 +238,9 @@ export async function streamMedia(
     // WARP reports several addresses at once and an address can serve the CDN's
     // cached prefix while the origin still refuses everything past it.
     if (!hooks.requestRotation || !hooks.refresh) return undefined;
+    // No tunnel to rotate: waiting the full budget would just hold the client
+    // on a dead response, so report the failure now.
+    if (hooks.canRotate === false) return undefined;
     if (!rotationRequested) {
       rotationRequested = true;
       try {

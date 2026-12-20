@@ -3,6 +3,7 @@ import http from "node:http";
 import { config } from "./config.js";
 import {
   browsePlaylist,
+  EgressBlockedError,
   flushCaches,
   getVideoInfo,
   invalidateVideo,
@@ -61,6 +62,32 @@ function baseUrl(req: Request): string {
   return `${proto}://${req.get("host")}`;
 }
 
+/**
+ * The player answered with a bot check. That is tied to the egress IP, so ask
+ * the container to rotate and tell the caller to come back, instead of
+ * reporting a generic upstream failure that reads like a bug in this server.
+ */
+function sendEgressBlocked(res: Response, err: unknown): void {
+  requestRotation(`player bot check: ${err instanceof Error ? err.message : String(err)}`);
+  res.setHeader("Retry-After", "15");
+  res.status(503).json({
+    ok: false,
+    error:
+      "YouTube asked this egress IP to sign in (bot check); a new address was requested — retry shortly",
+    retryAfterSeconds: 15,
+    rotationEnabled: Boolean(config.rotateRequestFile),
+  });
+}
+
+/** Map a thrown upstream error onto the repo error contract. */
+function sendUpstreamError(res: Response, err: unknown): void {
+  if (err instanceof EgressBlockedError) {
+    sendEgressBlocked(res, err);
+    return;
+  }
+  res.status(502).json({ ok: false, error: String(err instanceof Error ? err.message : err) });
+}
+
 app.get("/health", (_req, res) => {
   res.json({
     ok: true,
@@ -70,6 +97,8 @@ app.get("/health", (_req, res) => {
     musicClient: config.music.clientName,
     proxy: config.proxy || "direct",
     host: config.hosts[0],
+    /** Whether the container has a tunnel to rotate when googlevideo blocks us. */
+    rotationEnabled: Boolean(config.rotateRequestFile),
     media: mediaState(),
   });
 });
@@ -178,7 +207,7 @@ app.get("/api/info", async (req: Request, res: Response) => {
       formats: formats.map((f) => fmtPublic(base, info, f)),
     });
   } catch (err) {
-    res.status(502).json({ ok: false, error: String(err instanceof Error ? err.message : err) });
+    sendUpstreamError(res, err);
   }
 });
 
@@ -237,7 +266,7 @@ app.get("/api/search", async (req: Request, res: Response) => {
       results,
     });
   } catch (err) {
-    res.status(502).json({ ok: false, error: String(err instanceof Error ? err.message : err) });
+    sendUpstreamError(res, err);
   }
 });
 
@@ -315,7 +344,7 @@ app.get("/api/playlist", async (req: Request, res: Response) => {
       })),
     });
   } catch (err) {
-    res.status(502).json({ ok: false, error: String(err instanceof Error ? err.message : err) });
+    sendUpstreamError(res, err);
   }
 });
 
@@ -391,7 +420,7 @@ app.get("/api/link", async (req: Request, res: Response) => {
       audioDirectUrl: chosen?.kind === "muxed" || !audioChosen ? null : audioChosen.url,
     });
   } catch (err) {
-    res.status(502).json({ ok: false, error: String(err instanceof Error ? err.message : err) });
+    sendUpstreamError(res, err);
   }
 });
 
@@ -444,6 +473,9 @@ app.get("/api/download", async (req: Request, res: Response) => {
       requestRotation: (reason) => {
         requestRotation(reason);
       },
+      // Without a tunnel there is nothing to rotate, so fail fast instead of
+      // holding the client for the full recovery budget.
+      canRotate: Boolean(config.rotateRequestFile),
       onStall: (reason) => {
         throttled = true;
         noteMediaStall(`itag ${itag} of ${info.videoId}: ${reason}`);
@@ -452,15 +484,18 @@ app.get("/api/download", async (req: Request, res: Response) => {
   } catch (err) {
     if (!res.headersSent) {
       if (throttled) {
+        const rotation = Boolean(config.rotateRequestFile);
         res.setHeader("Retry-After", "30");
         res.status(503).json({
           ok: false,
-          error:
-            "egress IP is blocked by googlevideo and a new one could not be brought up in time — retry in about 30 seconds",
+          error: rotation
+            ? "egress IP is blocked by googlevideo and a new one could not be brought up in time — retry in about 30 seconds"
+            : "egress IP is blocked by googlevideo and no WARP tunnel is configured to rotate it — run the Docker image (which bundles WARP) or set PROXY to a different egress",
           retryAfterSeconds: 30,
+          rotationEnabled: rotation,
         });
       } else {
-        res.status(502).json({ ok: false, error: String(err instanceof Error ? err.message : err) });
+        sendUpstreamError(res, err);
       }
     } else {
       res.end();

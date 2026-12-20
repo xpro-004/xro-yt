@@ -28,8 +28,38 @@ export const config = {
    */
   proxy: process.env.PROXY ?? process.env.HTTPS_PROXY ?? "",
 
+  /**
+   * Source IP to bind every outbound socket to. On a host whose public IP is on
+   * an interface this forces the player and the media fetch onto the same egress
+   * address, so the signed `ip=` in the googlevideo URL matches the fetch IP.
+   */
+  bindIp: process.env.BIND_IP ?? process.env.EGRESS_IP ?? "",
+
   /** Request timeout for API calls (ms). */
   timeoutMs: Number(process.env.TIMEOUT_MS ?? 30000),
+
+  /**
+   * Optional signed-in YouTube cookie (the raw `Cookie:` header value, e.g.
+   * `SID=…; HSID=…; SSID=…; SAPISID=…`). YouTube answers the player with
+   * "Sign in to confirm you're not a bot" for flagged egress IPs; a signed-in
+   * session clears that check. Leave empty for anonymous requests.
+   */
+  cookie: process.env.YT_COOKIE ?? process.env.YOUTUBE_COOKIE ?? "",
+
+  /**
+   * Optional PO-token provider (a `bgutil-ytdlp-pot-provider` HTTP server, e.g.
+   * `http://127.0.0.1:4416`). When set, a BotGuard PO token is fetched for the
+   * visitor id and sent with the player call and appended to media URLs — the
+   * standard way to satisfy YouTube's "Sign in to confirm you're not a bot"
+   * check for anonymous clients. Leave empty to skip (no behaviour change).
+   */
+  potProviderUrl: (process.env.POT_PROVIDER_URL ?? "").replace(/\/+$/, ""),
+
+  /**
+   * What the PO token is bound to. Modern player tokens bind to the video id;
+   * set `visitor` to bind to the visitor id instead (older GVS-style tokens).
+   */
+  potContentBinding: (process.env.POT_CONTENT_BINDING ?? "video") as "visitor" | "video",
 
   /** How many times to retry a player call before giving up. */
   retries: Number(process.env.RETRIES ?? 6),

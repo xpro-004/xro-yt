@@ -37,8 +37,16 @@ hotlink problems) and supports `Range` seeking.
   WARP (`socks5://127.0.0.1:40000`) or WireGuard via wireproxy.
 
 > The media URL is bound to the IP that requested it. If you mint the URL through
-> a proxy, the media fetch must use the **same** proxy. Keep `PROXY` set
-> consistently.
+> a proxy, the media fetch must use the **same** proxy. The player call and the
+> media fetch must share one egress IP.
+>
+> This can bite you even with no proxy. On a multi-tenant cloud pod, Google Cloud
+> reaches `youtubei.googleapis.com` through **Private Google Access**, so the
+> player response is signed for an internal IPv6 (`fda3:…`) while `googlevideo.com`
+> leaves via the public NAT — a mismatch that makes every media range `403`
+> (player says `OK`, download `503`). `BIND_IP` cannot override PGA. The same code
+> on a plain VPS or Google Colab (single consistent egress) streamed **5/5** videos
+> in testing. Deploy where the egress is consistent, or set `PROXY` to a clean proxy.
 
 ## Quick start
 
@@ -55,25 +63,34 @@ With a proxy:
 PROXY=socks5://127.0.0.1:40000 npm run dev
 ```
 
-## Run with Docker (WARP included)
+## Run with Docker
 
-The image bundles Cloudflare WARP (via [usque](https://github.com/Diniboy1123/usque))
-and starts it as a loopback SOCKS5 proxy before the server, so downloads work
-from a datacenter host with no external proxy.
+The image supports two egress modes (`EGRESS_MODE`):
+
+- **`direct` (default)** — the server uses the container's own egress. This is the
+  "VPS/Colab" mode: on a host whose player and media requests leave from the
+  **same** IP, every video streams. Give it a clean egress with `PROXY=…` or pin
+  the source IP with `BIND_IP=…`.
+- **`warp`** — the entrypoint starts Cloudflare WARP (via
+  [usque](https://github.com/Diniboy1123/usque)) as a loopback SOCKS5 proxy and
+  routes all traffic through it, with optional IP rotation. Bundled in the image.
 
 ```bash
 docker build -t vidmate-api .
-docker run -d --name vidmate-api -p 8787:8787 -v warp-data:/data vidmate-api
+# direct (default)
+docker run -d --name vidmate-api -p 8787:8787 vidmate-api
+# through WARP
+docker run -d --name vidmate-api -p 8787:8787 -e EGRESS_MODE=warp -v warp-data:/data vidmate-api
 # then open http://localhost:8787/
 ```
 
-or with Compose:
+or with Compose (`EGRESS_MODE=warp docker compose up -d --build` to use WARP):
 
 ```bash
 docker compose up -d --build
 ```
 
-On first start the entrypoint registers a WARP device and writes the config to
+In `warp` mode the entrypoint registers a WARP device and writes the config to
 `/data/warp.json` (kept in the `warp-data` volume so it is reused on restart —
 no credentials are baked into the image). The SOCKS proxy is bound to
 `127.0.0.1` inside the container and is never published.
@@ -138,7 +155,9 @@ Leave `WARP_TRANSPORT=auto` — it will use QUIC where allowed and TCP elsewhere
 |-----|---------|---------|
 | `PORT` | `8787` | Listen port |
 | `HOST` | `0.0.0.0` | Listen address |
-| `PROXY` | *(empty = direct)* | SOCKS5 proxy, e.g. `socks5://127.0.0.1:40000` |
+| `EGRESS_MODE` | `direct` (Docker image) | `direct` = use the host's own egress (like a VPS/Colab); `warp` = start Cloudflare WARP and route through it |
+| `PROXY` | *(empty = direct)* | SOCKS5/HTTP proxy for all outbound traffic, e.g. `socks5://127.0.0.1:40000`. The player call and the media fetch both use it |
+| `BIND_IP` | *(empty)* | Source IP to bind every outbound socket to (alias `EGRESS_IP`). On a VPS whose public IP is on an interface this forces one egress IP |
 | `UPSTREAM_API_KEY` | built-in key | Upstream API key |
 | `UPSTREAM_HOSTS` | built-in API host | Comma-separated hosts, tried in order |
 | `UPSTREAM_CLIENT_NAME` | `VISIONOS` | Client name sent upstream |
@@ -152,7 +171,10 @@ Leave `WARP_TRANSPORT=auto` — it will use QUIC where allowed and TCP elsewhere
 | `MUSIC_CLIENT_HEADER` | `67` | Music client-name header |
 | `MUSIC_USER_AGENT` | Chrome UA | User-Agent sent to the music host |
 | `TIMEOUT_MS` | `30000` | Per-request timeout for API calls |
-| `RETRIES` | `6` | Player-call retry count |
+| `RETRIES` | `6` | Player-call retry count (permanent statuses never retry) |
+| `YT_COOKIE` | *(empty)* | Optional signed-in YouTube `Cookie:` value; clears the "confirm you're not a bot" player check |
+| `POT_PROVIDER_URL` | *(empty)* | Optional `bgutil-ytdlp-pot-provider` HTTP server (e.g. `http://127.0.0.1:4416`); fetches a BotGuard PO token, sends it to the player and appends it to media URLs |
+| `POT_CONTENT_BINDING` | `video` | What the PO token binds to: `video` (id) or `visitor` (id) |
 | `WARP_ROTATE_INTERVAL` | `14400` | Seconds between WARP re-registrations (new egress IP); `0` disables rotation |
 | `ADMIN_HOST` | `127.0.0.1` | Interface for the loopback control listener |
 | `ADMIN_PORT` | `0` (Docker image: `8788`) | Port for the loopback control listener; `0` disables it |
