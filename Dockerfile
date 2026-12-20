@@ -43,14 +43,20 @@ COPY --from=build /app/dist ./dist
 COPY docker/entrypoint.sh /usr/local/bin/entrypoint.sh
 RUN chmod +x /usr/local/bin/entrypoint.sh
 
+# EGRESS_MODE=direct runs the server on the host's own egress (like a VPS/Colab);
+# point it at a clean proxy with PROXY=... or pin the source IP with BIND_IP=...
+# EGRESS_MODE=warp starts Cloudflare WARP (usque) and routes through it.
 ENV NODE_ENV=production \
     HOST=0.0.0.0 \
     PORT=8787 \
-    PROXY=socks5://127.0.0.1:40000 \
+    EGRESS_MODE=direct \
+    PROXY="" \
+    BIND_IP="" \
     WARP_CONFIG=/data/warp.json \
-    WARP_ROTATE_INTERVAL=14400 \
+    WARP_ROTATE_INTERVAL=0 \
     WARP_ROTATE_REQUEST_FILE=/tmp/warp-rotate-request \
-    ADMIN_PORT=8788
+    ADMIN_PORT=8788 \
+    POT_CONTENT_BINDING=video
 
 # Only the app port is published; the SOCKS proxy stays on loopback.
 EXPOSE 8787

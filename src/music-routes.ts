@@ -5,7 +5,8 @@
  */
 import { Router, type Request, type Response } from "express";
 import { config } from "./config.js";
-import { getVideoInfo } from "./innertube.js";
+import { EgressBlockedError, getVideoInfo } from "./innertube.js";
+import { requestRotation } from "./warp.js";
 import {
   musicAlbum,
   musicArtist,
@@ -30,7 +31,21 @@ async function guard(res: Response, fn: () => Promise<void>): Promise<void> {
     await fn();
   } catch (err) {
     if (!res.headersSent) {
-      res.status(502).json({ ok: false, error: String(err instanceof Error ? err.message : err) });
+      if (err instanceof EgressBlockedError) {
+        // The player's bot check is IP-bound; ask for a rotation and let the
+        // caller retry rather than reporting a generic upstream failure.
+        requestRotation(`player bot check: ${err.message}`);
+        res.setHeader("Retry-After", "15");
+        res.status(503).json({
+          ok: false,
+          error:
+            "YouTube asked this egress IP to sign in (bot check); a new address was requested — retry shortly",
+          retryAfterSeconds: 15,
+          rotationEnabled: Boolean(config.rotateRequestFile),
+        });
+      } else {
+        res.status(502).json({ ok: false, error: String(err instanceof Error ? err.message : err) });
+      }
     } else {
       res.end();
     }

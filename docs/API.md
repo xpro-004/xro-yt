@@ -4,9 +4,12 @@ Base URL: `http://<host>:8787` (override with `PORT` / `HOST`).
 
 Every JSON response carries `ok: true|false`; failures also carry `error`.
 Status codes: **400** bad input, **404** nothing matched, **502** upstream or
-parse failure, **503** googlevideo is refusing the egress IP and a new one could
-not be brought up in time (`Retry-After: 30`; media requests otherwise recover
-in place by re-minting the URL and rotating the egress). Any `/api/*` route opened in a browser (`Accept: text/html`)
+parse failure, **503** the egress IP is refused — either googlevideo is blocking
+media (`Retry-After: 30`; media requests recover in place by re-minting the URL
+and rotating the egress) or the player answered with a bot check
+(`LOGIN_REQUIRED`; a rotation is requested and `Retry-After: 15`). Both carry
+`rotationEnabled` so a caller can tell whether a tunnel is wired. Any `/api/*`
+route opened in a browser (`Accept: text/html`)
 without its required params shows the UI page — add `?json` to force JSON.
 
 `v` / `id` accepts a bare id or a full URL (`watch?v=`, `youtu.be/…`,

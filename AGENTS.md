@@ -145,6 +145,25 @@ Routes: `GET /`, `/health`, `/api`, `/api/doc`, `/api/search?q=&type=&continuati
 - **Lyrics**: `next` exposes a "Lyrics" tab; its `browseEndpoint.browseId`
   (e.g. `MPLYt_...`) browsed back returns text in
   `musicDescriptionShelfRenderer.description`.
+- **The player's bot check is IP-bound and must trigger a rotation.** A flagged
+  egress IP answers the player with `LOGIN_REQUIRED` ("Sign in to confirm you're
+  not a bot") from *every* client (VISIONOS, ANDROID_VR, IOS, MWEB, WEB — verified
+  2026-12-20). Retrying on the same address cannot fix it. `getVideoInfo` now
+  classifies `LOGIN_REQUIRED` as `EgressBlockedError` after one fresh-visitor
+  retry, and the routes call `requestRotation()` and answer **503** with
+  `Retry-After: 15` (instead of a 21 s six-attempt 502). Permanent statuses
+  (`UNPLAYABLE`, `ERROR`, `PRIVATE`, age gates, …) throw a `NonRetryableError`
+  immediately. Set `YT_COOKIE` (a signed-in `Cookie:` value) to clear the check
+  without rotating. `GET /health` reports `rotationEnabled`.
+- **PO tokens do not override an IP-level block.** With `POT_PROVIDER_URL` set
+  (bgutil v2.0.2, real tokens), the token is fetched and sent in
+  `serviceIntegrityDimensions.poToken` and appended as `pot=` to media URLs, but
+  a burned egress IP still answers `LOGIN_REQUIRED` for *every* client —
+  VISIONOS **and** WEB, with both video- and visitor-bound tokens (verified
+  2026-12-20 through WARP). So the bot check is IP reputation, not a missing
+  token: the cures are a clean address (rotation) or a signed-in session
+  (`YT_COOKIE`), not the token. Keep the provider integration for clients/IPs
+  that do honour it; do not expect it to rescue a flagged IP.
 - **A throttled egress IP serves only the CDN-cached prefix of every media file.**
   Symptom: `/api/download` answers 206 for the head of the file and then 502
   `upstream media unavailable` (or drops the socket mid-stream) for anything past
@@ -174,6 +193,18 @@ Routes: `GET /`, `/health`, `/api`, `/api/doc`, `/api/search?q=&type=&continuati
   lastRotateRequestAt }`. Cloudflare hands out a *different* egress address on most reconnects
   (215.219 → 247.219 → 215.220 observed); `rotate_warp` retries up to 3× when it
   lands on the same one and flushes the player caches on success.
+- **Signed-URL IP must equal the fetch egress.** Every googlevideo URL is bound to
+  the IP that requested it (`ip=` param). If the player call and the media fetch
+  leave from different IPs the fetch answers `403` (player `OK`, `/api/download`
+  `503`). On this GKE sandbox the player (`youtubei.googleapis.com`) egresses via
+  **Private Google Access** as an internal IPv6 (`fda3:…`) while `googlevideo.com`
+  goes out the public NAT (`34.45.0.142`) — a permanent mismatch `BIND_IP` cannot
+  override (bind to eth0 still yields `fda3`). Verified 2026-12-20: the **same**
+  VISIONOS flow on a Colab CPU VM (single egress `34.178.103.221`, `ip=` matches)
+  streamed **5/5** videos incl. a full 3,990,497-byte itag-251 WebM; on this pod
+  0/5 (only CDN-cached ones like `dQw4w9WgXcQ` succeed). Do not chase player/format
+  bugs — fix the egress: deploy on a consistent host, or `PROXY` to a clean proxy.
+  Docker now takes `EGRESS_MODE=direct|warp` (default `direct`) and `BIND_IP`.
 - **JS bundles**: `youtube.player.web_20261115_00_RC00`, `signatureTimestamp`
   20770, identical base.js for youtube.com and music.youtube.com
   (md5 `1fb4b04bcd85d70e15e02fe29100c78b`). `signatureCipher` appears only in a

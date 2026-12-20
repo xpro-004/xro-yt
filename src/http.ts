@@ -28,6 +28,8 @@ export interface RequestOptions {
   headers?: Record<string, string>;
   body?: string | Buffer;
   proxy?: string;
+  /** Source IP to bind the outbound socket to (falls back to BIND_IP/EGRESS_IP). */
+  bindIp?: string;
   timeoutMs?: number;
   /** Return the raw stream instead of buffering (used for media downloads). */
   stream?: boolean;
@@ -44,6 +46,7 @@ export function request(
     const go = (target: string, left: number) => {
       const u = new URL(target);
       const agent = agentFor(opts.proxy ?? "");
+      const bindIp = opts.bindIp ?? process.env.BIND_IP ?? process.env.EGRESS_IP ?? "";
       const transport = u.protocol === "http:" ? http : https;
       const req = transport.request(
         {
@@ -54,6 +57,7 @@ export function request(
           method: opts.method ?? "GET",
           headers: opts.headers,
           agent,
+          ...(bindIp ? { localAddress: bindIp } : {}),
         },
         (res) => {
           const status = res.statusCode ?? 0;

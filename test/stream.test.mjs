@@ -411,4 +411,38 @@ test("streamMedia reports a stall when the refreshed URL is refused too", async 
   }
 });
 
+test("streamMedia fails fast when there is no tunnel to rotate", async () => {
+  // A bare `node dist/index.js` has no WARP tunnel: the recovery poll would wait
+  // the full budget for an address that never arrives. With canRotate=false the
+  // refusal must be reported immediately and no rotation requested.
+  const refusing = await startRefusingOrigin("never");
+  const port = refusing.address().port;
+  const res = harness();
+  let rotations = 0;
+
+  try {
+    const started = Date.now();
+    await assert.rejects(
+      () =>
+        streamMedia(`http://127.0.0.1:${port}/videoplayback`, undefined, MEDIA.length, res, "video/mp4", false, {
+          refresh: async () => `http://127.0.0.1:${port}/videoplayback?fresh=1`,
+          requestRotation: () => {
+            rotations += 1;
+          },
+          canRotate: false,
+        }),
+      /upstream media unavailable/,
+    );
+    const elapsed = Date.now() - started;
+
+    assert.equal(rotations, 0, "no rotation is requested when none is possible");
+    // Without the canRotate gate this would run the recovery poll too and take
+    // ~budget+refresh (~3.3 s here); fail-fast stops after the single refresh.
+    assert.ok(elapsed < 2600, `skipped the recovery poll (${elapsed}ms)`);
+    assert.equal(res.body().length, 0);
+  } finally {
+    refusing.close();
+  }
+});
+
 void bootServer;
