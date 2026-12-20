@@ -149,6 +149,16 @@ Works as a plain Docker service. Pick the **Docker** environment, and set:
 
 Leave `WARP_TRANSPORT=auto` — it will use QUIC where allowed and TCP elsewhere.
 
+## Isolated Colab sandbox
+
+`colab/xro-yt.ipynb` runs the whole project inside a Google Colab VM. It clones the
+public repo straight from GitHub, so the sandbox has **no connection to your own
+machine**. On a clean Colab egress the player and the media fetch share one IP, so
+downloads complete end to end. A self-test cell reports pass/fail; if it shows
+`512K` truncation the VM's egress is media-throttled — use **Runtime ▸ Disconnect
+and delete runtime** to get a fresh VM and rerun. An optional cell exposes the
+sandbox through a Cloudflare quick tunnel.
+
 ## Configuration (env)
 
 | Var | Default | Meaning |
