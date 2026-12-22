@@ -10,6 +10,7 @@
  */
 import { config } from "./config.js";
 import { requestJson } from "./http.js";
+import type { Sandbox } from "./sandbox.js";
 
 export type MusicKind =
   | "song"
@@ -60,13 +61,14 @@ const SEARCH_KIND: Record<MusicSearchType, MusicKind> = {
   playlists: "playlist",
 };
 
-function musicHeaders(): Record<string, string> {
+function musicHeaders(sandbox?: Sandbox): Record<string, string> {
   return {
     "Content-Type": "application/json",
     "User-Agent": config.music.userAgent,
     "X-Youtube-Client-Name": config.music.clientNameHeader,
     "X-Youtube-Client-Version": config.music.clientVersion,
     "Accept-Language": "en-US,en;q=0.9",
+    ...(sandbox ? { "X-Sandbox": sandbox.id } : {}),
   };
 }
 
@@ -84,16 +86,24 @@ function musicContext() {
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 /** POST to the music host with retries and upstream-error surfacing. */
-async function musicPost(path: string, body: Record<string, unknown>, retries = 3): Promise<any> {
+async function musicPost(
+  path: string,
+  body: Record<string, unknown>,
+  retries = 3,
+  sandbox?: Sandbox,
+): Promise<any> {
   const url = `${config.music.host}/youtubei/v1/${path}?key=${config.music.apiKey}&prettyPrint=false`;
+  // When a sandbox is supplied, the pool handles failover instantly; local
+  // backoff retries would only delay the switch to a healthy identity.
+  const attempts = sandbox ? 1 : retries;
   let lastErr: unknown;
-  for (let attempt = 1; attempt <= retries; attempt++) {
+  for (let attempt = 1; attempt <= attempts; attempt++) {
     try {
       const res = await requestJson<any>(url, {
         method: "POST",
-        headers: musicHeaders(),
+        headers: musicHeaders(sandbox),
         body: JSON.stringify({ context: musicContext(), ...body }),
-        proxy: config.proxy,
+        proxy: sandbox?.proxy ?? config.proxy,
         timeoutMs: config.timeoutMs,
       });
       if (res?.error) {
@@ -103,7 +113,7 @@ async function musicPost(path: string, body: Record<string, unknown>, retries = 
       return res;
     } catch (err) {
       lastErr = err;
-      if (attempt < retries) await sleep(500 * attempt);
+      if (attempt < attempts) await sleep(500 * attempt);
     }
   }
   throw lastErr instanceof Error ? lastErr : new Error(String(lastErr));
@@ -398,11 +408,12 @@ export async function musicSearch(
   query: string,
   type: MusicSearchType,
   continuation?: string,
+  sandbox?: Sandbox,
 ): Promise<MusicSearchResults> {
   const body: Record<string, unknown> = continuation
     ? { continuation }
     : { query, params: SEARCH_FILTER[type] };
-  const res = await musicPost("search", body);
+  const res = await musicPost("search", body, 3, sandbox);
   const results = collectItems(res, SEARCH_KIND[type]);
   return { query, type, count: results.length, results, continuation: continuationIn(res) };
 }
@@ -411,8 +422,8 @@ export interface MusicHome {
   shelves: MusicShelf[];
 }
 
-export async function musicHome(): Promise<MusicHome> {
-  const res = await musicPost("browse", { browseId: "FEmusic_home" });
+export async function musicHome(sandbox?: Sandbox): Promise<MusicHome> {
+  const res = await musicPost("browse", { browseId: "FEmusic_home" }, 3, sandbox);
   return { shelves: collectShelves(res) };
 }
 
@@ -431,8 +442,8 @@ function shelfByTitle(shelves: MusicShelf[], needle: string): MusicItem[] {
   return s ? s.items : [];
 }
 
-export async function musicArtist(channelId: string): Promise<MusicArtist> {
-  const res = await musicPost("browse", { browseId: channelId });
+export async function musicArtist(channelId: string, sandbox?: Sandbox): Promise<MusicArtist> {
+  const res = await musicPost("browse", { browseId: channelId }, 3, sandbox);
   const shelves = collectShelves(res);
   return {
     artist: parseHeader(res) ?? null,
@@ -440,7 +451,10 @@ export async function musicArtist(channelId: string): Promise<MusicArtist> {
     albums: shelfByTitle(shelves, "albums"),
     singles: shelfByTitle(shelves, "singles"),
     videos: shelfByTitle(shelves, "videos"),
-    related: shelfByTitle(shelves, "fans might also like") ?? shelfByTitle(shelves, "related"),
+    related:
+      shelfByTitle(shelves, "fans might also like").length > 0
+        ? shelfByTitle(shelves, "fans might also like")
+        : shelfByTitle(shelves, "related"),
     shelves,
   };
 }
@@ -451,40 +465,45 @@ export interface MusicList {
   continuation?: string;
 }
 
-export async function musicArtistSongs(channelId: string): Promise<MusicList> {
-  const res = await musicPost("browse", { browseId: `MPAD${channelId}`, params: "ggMIegYIARoCAQI=" });
+export async function musicArtistSongs(channelId: string, sandbox?: Sandbox): Promise<MusicList> {
+  const res = await musicPost("browse", { browseId: `MPAD${channelId}`, params: "ggMIegYIARoCAQI=" }, 3, sandbox);
   return { header: parseHeader(res) ?? null, items: collectItems(res), continuation: continuationIn(res) };
 }
 
-export async function musicAlbum(browseId: string): Promise<MusicList> {
-  const res = await musicPost("browse", { browseId });
+export async function musicAlbum(browseId: string, sandbox?: Sandbox): Promise<MusicList> {
+  const res = await musicPost("browse", { browseId }, 3, sandbox);
   return { header: parseHeader(res) ?? null, items: collectItems(res), continuation: continuationIn(res) };
 }
 
 export async function musicPlaylist(
   playlistId: string,
   continuation?: string,
+  sandbox?: Sandbox,
 ): Promise<MusicList> {
   const body: Record<string, unknown> = continuation
     ? { continuation }
     : { browseId: parsePlaylistId(playlistId) };
-  const res = await musicPost("browse", body);
+  const res = await musicPost("browse", body, 3, sandbox);
   return { header: parseHeader(res) ?? null, items: collectItems(res), continuation: continuationIn(res) };
 }
 
-export async function musicTrending(): Promise<{ shelves: MusicShelf[] }> {
+export async function musicTrending(sandbox?: Sandbox): Promise<{ shelves: MusicShelf[] }> {
   const [charts, explore] = await Promise.all([
-    musicPost("browse", { browseId: "FEmusic_charts" }),
-    musicPost("browse", { browseId: "FEmusic_explore" }),
+    musicPost("browse", { browseId: "FEmusic_charts" }, 3, sandbox),
+    musicPost("browse", { browseId: "FEmusic_explore" }, 3, sandbox),
   ]);
   return { shelves: [...collectShelves(charts), ...collectShelves(explore)] };
 }
 
-export async function musicRadio(videoId: string, continuation?: string): Promise<MusicList> {
+export async function musicRadio(
+  videoId: string,
+  continuation?: string,
+  sandbox?: Sandbox,
+): Promise<MusicList> {
   const body: Record<string, unknown> = continuation
     ? { continuation }
     : { videoId, playlistId: `RDAMVM${videoId}` };
-  const res = await musicPost("next", body);
+  const res = await musicPost("next", body, 3, sandbox);
   return { header: parseHeader(res) ?? null, items: collectItems(res), continuation: continuationIn(res) };
 }
 
@@ -523,13 +542,19 @@ export interface MixQueue {
  * the paging token is `nextRadioContinuationData.continuation` — neither of the
  * two token shapes the browse path understands.
  */
-export async function musicMixQueue(playlistId: string, continuation?: string): Promise<MixQueue> {
+export async function musicMixQueue(
+  playlistId: string,
+  continuation?: string,
+  sandbox?: Sandbox,
+): Promise<MixQueue> {
   if (!isRadioMix(playlistId)) throw new Error(`not a radio mix id: ${playlistId}`);
 
   const seedVideoId = playlistId.slice(-11);
   const res = await musicPost(
     "next",
     continuation ? { continuation } : { videoId: seedVideoId, playlistId: `RDAMVM${seedVideoId}` },
+    3,
+    sandbox,
   );
 
   let panel: any;
@@ -564,8 +589,11 @@ export async function musicMixQueue(playlistId: string, continuation?: string): 
 }
 
 /** Resolve and fetch lyrics for a track (the `next` panel exposes an `MPLYt…` tab). */
-export async function musicLyrics(videoId: string): Promise<{ lyrics: string | null; browseId: string | null }> {
-  const panel = await musicPost("next", { videoId });
+export async function musicLyrics(
+  videoId: string,
+  sandbox?: Sandbox,
+): Promise<{ lyrics: string | null; browseId: string | null }> {
+  const panel = await musicPost("next", { videoId }, 3, sandbox);
   let browseId: string | null = null;
   walk(panel, (key, node) => {
     if (browseId) return;
@@ -574,7 +602,7 @@ export async function musicLyrics(videoId: string): Promise<{ lyrics: string | n
     if (typeof id === "string" && id.startsWith("MPLYt")) browseId = id;
   });
   if (!browseId) return { lyrics: null, browseId: null };
-  const res = await musicPost("browse", { browseId });
+  const res = await musicPost("browse", { browseId }, 3, sandbox);
   let lyrics: string | null = null;
   walk(res, (key, node) => {
     if (lyrics) return;

@@ -47,9 +47,11 @@ ENV NODE_ENV=production \
     HOST=0.0.0.0 \
     PORT=8787 \
     PROXY=socks5://127.0.0.1:40000 \
-    WARP_CONFIG=/data/warp.json \
+    SANDBOX_COUNT=4 \
+    SANDBOX_PROXY_BASE=40000 \
+    WARP_CONFIG_DIR=/data \
+    WARP_ROTATE_DIR=/tmp \
     WARP_ROTATE_INTERVAL=14400 \
-    WARP_ROTATE_REQUEST_FILE=/tmp/warp-rotate-request \
     ADMIN_PORT=8788
 
 # Only the app port is published; the SOCKS proxy stays on loopback.

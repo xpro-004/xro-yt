@@ -6,6 +6,7 @@
 import { Router, type Request, type Response } from "express";
 import { config } from "./config.js";
 import { getVideoInfo } from "./innertube.js";
+import { pool, type Sandbox } from "./sandbox.js";
 import {
   musicAlbum,
   musicArtist,
@@ -24,10 +25,22 @@ const SEARCH_TYPES: MusicSearchType[] = ["songs", "videos", "albums", "artists",
 
 export const musicRouter = Router();
 
-/** Run a handler, mapping thrown errors onto the repo error contract. */
-async function guard(res: Response, fn: () => Promise<void>): Promise<void> {
+/**
+ * Run a handler on a sandbox from the pool with instant failover, mapping
+ * thrown errors onto the repo error contract. Headers are set before each
+ * attempt so a failed sandbox is transparently replaced by a healthy one.
+ */
+async function guard(res: Response, fn: (sandbox: Sandbox) => Promise<void>): Promise<void> {
+  let attempt = 0;
   try {
-    await fn();
+    await pool.run(async (sb) => {
+      attempt += 1;
+      res.setHeader("X-Sandbox", sb.id);
+      res.setHeader("X-Sandbox-IP", sb.ip ?? "unknown");
+      res.setHeader("X-Sandbox-Attempts", String(attempt));
+      res.setHeader("X-Sandbox-Failover", attempt > 1 ? "1" : "0");
+      await fn(sb);
+    });
   } catch (err) {
     if (!res.headersSent) {
       res.status(502).json({ ok: false, error: String(err instanceof Error ? err.message : err) });
@@ -54,7 +67,7 @@ const musicHealth = () => ({
 });
 
 musicRouter.get("/search", (req: Request, res: Response) =>
-  guard(res, async () => {
+  guard(res, async (sb) => {
     const type = String(req.query.type ?? "songs").toLowerCase() as MusicSearchType;
     if (!SEARCH_TYPES.includes(type)) {
       res.status(400).json({ ok: false, error: `invalid type; use ${SEARCH_TYPES.join("|")}` });
@@ -66,41 +79,41 @@ musicRouter.get("/search", (req: Request, res: Response) =>
       res.status(400).json({ ok: false, error: "missing query param: q" });
       return;
     }
-    const out = await musicSearch(q, type, continuation);
+    const out = await musicSearch(q, type, continuation, sb);
     res.json({ ok: true, ...musicHealth(), ...out });
   }),
 );
 
 musicRouter.get("/home", (_req: Request, res: Response) =>
-  guard(res, async () => {
-    const out = await musicHome();
+  guard(res, async (sb) => {
+    const out = await musicHome(sb);
     res.json({ ok: true, ...musicHealth(), count: out.shelves.length, shelves: out.shelves });
   }),
 );
 
 musicRouter.get("/artist", (req: Request, res: Response) =>
-  guard(res, async () => {
+  guard(res, async (sb) => {
     const id = need(res, req.query.id ?? req.query.channelId, "id");
     if (!id) return;
-    const out = await musicArtist(parseMusicId(id));
+    const out = await musicArtist(parseMusicId(id), sb);
     res.json({ ok: true, ...musicHealth(), ...out });
   }),
 );
 
 musicRouter.get("/artist/songs", (req: Request, res: Response) =>
-  guard(res, async () => {
+  guard(res, async (sb) => {
     const id = need(res, req.query.id ?? req.query.channelId, "id");
     if (!id) return;
-    const out = await musicArtistSongs(parseMusicId(id));
+    const out = await musicArtistSongs(parseMusicId(id), sb);
     res.json({ ok: true, ...musicHealth(), ...out });
   }),
 );
 
 musicRouter.get("/album", (req: Request, res: Response) =>
-  guard(res, async () => {
+  guard(res, async (sb) => {
     const id = need(res, req.query.id ?? req.query.browseId, "id");
     if (!id) return;
-    const out = await musicAlbum(parseMusicId(id));
+    const out = await musicAlbum(parseMusicId(id), sb);
     if (out.items.length === 0) {
       res.status(404).json({ ok: false, error: `no album found for ${id}` });
       return;
@@ -110,11 +123,11 @@ musicRouter.get("/album", (req: Request, res: Response) =>
 );
 
 musicRouter.get("/playlist", (req: Request, res: Response) =>
-  guard(res, async () => {
+  guard(res, async (sb) => {
     const id = need(res, req.query.id ?? req.query.list, "id");
     if (!id) return;
     const continuation = req.query.continuation ? String(req.query.continuation) : undefined;
-    const out = await musicPlaylist(parseMusicId(id), continuation);
+    const out = await musicPlaylist(parseMusicId(id), continuation, sb);
     if (out.items.length === 0 && !out.continuation) {
       res.status(404).json({ ok: false, error: `no playlist found for ${id}` });
       return;
@@ -124,27 +137,27 @@ musicRouter.get("/playlist", (req: Request, res: Response) =>
 );
 
 musicRouter.get("/trending", (_req: Request, res: Response) =>
-  guard(res, async () => {
-    const out = await musicTrending();
+  guard(res, async (sb) => {
+    const out = await musicTrending(sb);
     res.json({ ok: true, ...musicHealth(), count: out.shelves.length, shelves: out.shelves });
   }),
 );
 
 musicRouter.get("/radio", (req: Request, res: Response) =>
-  guard(res, async () => {
+  guard(res, async (sb) => {
     const id = need(res, req.query.id ?? req.query.v, "id");
     if (!id) return;
     const continuation = req.query.continuation ? String(req.query.continuation) : undefined;
-    const out = await musicRadio(parseMusicId(id), continuation);
+    const out = await musicRadio(parseMusicId(id), continuation, sb);
     res.json({ ok: true, ...musicHealth(), ...out });
   }),
 );
 
 musicRouter.get("/song", (req: Request, res: Response) =>
-  guard(res, async () => {
+  guard(res, async (sb) => {
     const id = need(res, req.query.id ?? req.query.v, "id");
     if (!id) return;
-    const info = await getVideoInfo(id);
+    const info = await getVideoInfo(id, { sandbox: sb, retries: 1 });
     const base = `${(req.headers["x-forwarded-proto"] as string) ?? req.protocol}://${req.get("host")}`;
     const vid = encodeURIComponent(info.videoId);
     res.json({
@@ -169,10 +182,10 @@ musicRouter.get("/song", (req: Request, res: Response) =>
 );
 
 musicRouter.get("/lyrics", (req: Request, res: Response) =>
-  guard(res, async () => {
+  guard(res, async (sb) => {
     const id = need(res, req.query.id ?? req.query.v, "id");
     if (!id) return;
-    const out = await musicLyrics(parseMusicId(id));
+    const out = await musicLyrics(parseMusicId(id), sb);
     if (!out.browseId) {
       res.status(404).json({ ok: false, error: "no lyrics available for this track" });
       return;

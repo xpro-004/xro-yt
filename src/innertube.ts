@@ -1,5 +1,9 @@
 import { config } from "./config.js";
 import { requestJson } from "./http.js";
+import { pool, flushCaches as flushPoolCaches, type Sandbox } from "./sandbox.js";
+
+/** Legacy calls without an explicit sandbox use the first sandbox's identity. */
+const defaultSandbox = () => pool.sandboxes[0];
 
 /** Subset of the InnerTube player response we care about. */
 export interface RawFormat {
@@ -64,7 +68,7 @@ export interface VideoInfo {
   formats: FormatInfo[];
 }
 
-const CLIENT_HEADERS = (visitorData: string): Record<string, string> => ({
+const CLIENT_HEADERS = (visitorData: string, sandbox?: Sandbox): Record<string, string> => ({
   "Content-Type": "application/json",
   "User-Agent": config.client.userAgent,
   "X-Youtube-Client-Name": config.client.clientNameHeader,
@@ -72,7 +76,13 @@ const CLIENT_HEADERS = (visitorData: string): Record<string, string> => ({
   "X-Goog-Visitor-Id": visitorData,
   "X-Goog-Api-Format-Version": "2",
   "Accept-Language": "en-US,en;q=0.9",
+  ...(sandbox ? { "X-Sandbox": sandbox.id } : {}),
 });
+
+/** Input/parse errors must not trip sandbox circuits or trigger failover. */
+function inputError(message: string): Error {
+  return Object.assign(new Error(message), { retryable: false });
+}
 
 /** Extract a video id from a raw id or any common YouTube URL form. */
 export function parseVideoId(input: string): string {
@@ -88,7 +98,7 @@ export function parseVideoId(input: string): string {
   } catch {
     /* not a URL */
   }
-  throw new Error(`Could not parse a video id from: ${input}`);
+  throw inputError(`Could not parse a video id from: ${input}`);
 }
 
 const PLAYLIST_ID_RE = /^(?:PL|UU|OLAK5uy_|LL|FL|RD|WL)[A-Za-z0-9_-]{10,}$/;
@@ -145,9 +155,11 @@ const SEARCH_PARAMS: Record<Exclude<SearchType, "all">, string> = {
  * them, which keeps the top of the list close to YouTube's own ordering while
  * guaranteeing playlists and channels are present.
  */
-async function searchAll(query: string): Promise<SearchResults> {
+async function searchAll(query: string, sandbox?: Sandbox): Promise<SearchResults> {
   const types: Exclude<SearchType, "all">[] = ["video", "channel", "playlist"];
-  const settled = await Promise.allSettled(types.map((t) => searchYouTube(query, { type: t })));
+  const settled = await Promise.allSettled(
+    types.map((t) => searchYouTube(query, { type: t, sandbox })),
+  );
 
   const buckets: SearchResult[][] = [];
   const continuations: Partial<Record<Exclude<SearchType, "all">, string>> = {};
@@ -369,14 +381,14 @@ function continuationOf(root: any): string | undefined {
  */
 export async function searchYouTube(
   query: string,
-  opts: { type?: SearchType; continuation?: string } = {},
+  opts: { type?: SearchType; continuation?: string; sandbox?: Sandbox } = {},
 ): Promise<SearchResults> {
   const type = opts.type ?? "video";
   const q = query.trim();
   if (!q && !opts.continuation) throw new Error("missing search query");
-  if (type === "all" && !opts.continuation) return searchAll(q);
+  if (type === "all" && !opts.continuation) return searchAll(q, opts.sandbox);
 
-  const visitorData = await getVisitorData();
+  const visitorData = await getVisitorData(opts.sandbox);
   const body = JSON.stringify({
     context: clientContext(visitorData),
     ...(opts.continuation
@@ -388,9 +400,9 @@ export async function searchYouTube(
     `${config.hosts[0]}/youtubei/v1/search?key=${config.apiKey}&prettyPrint=false`,
     {
       method: "POST",
-      headers: CLIENT_HEADERS(visitorData),
+      headers: CLIENT_HEADERS(visitorData, opts.sandbox),
       body,
-      proxy: config.proxy,
+      proxy: opts.sandbox?.proxy ?? config.proxy,
       timeoutMs: config.timeoutMs,
     },
   );
@@ -522,11 +534,12 @@ function collectPlaylist(root: any): Omit<PlaylistInfo, "playlistId"> {
 export async function browsePlaylist(
   rawIdOrUrl: string,
   continuation?: string,
+  sandbox?: Sandbox,
 ): Promise<PlaylistInfo> {
   const playlistId = parsePlaylistId(rawIdOrUrl);
-  if (!playlistId) throw new Error(`Could not parse a playlist id from: ${rawIdOrUrl}`);
+  if (!playlistId) throw inputError(`Could not parse a playlist id from: ${rawIdOrUrl}`);
 
-  const visitorData = await getVisitorData();
+  const visitorData = await getVisitorData(sandbox);
   const body = JSON.stringify({
     context: clientContext(visitorData),
     ...(continuation ? { continuation } : { browseId: playlistBrowseId(playlistId) }),
@@ -536,9 +549,9 @@ export async function browsePlaylist(
     `${config.hosts[0]}/youtubei/v1/browse?key=${config.apiKey}&prettyPrint=false`,
     {
       method: "POST",
-      headers: CLIENT_HEADERS(visitorData),
+      headers: CLIENT_HEADERS(visitorData, sandbox),
       body,
-      proxy: config.proxy,
+      proxy: sandbox?.proxy ?? config.proxy,
       timeoutMs: config.timeoutMs,
     },
   );
@@ -553,14 +566,16 @@ export async function browsePlaylist(
 
 /**
  * visitorData is a stable per-device token; re-fetching it on every player and
- * search call doubles the proxy round-trips for no benefit.
+ * search call doubles the proxy round-trips for no benefit. It is stored on the
+ * sandbox itself, because a visitor token minted through one WARP identity must
+ * never be sent through another.
  */
-let visitorCache: { value: string; at: number } | undefined;
 const VISITOR_TTL_MS = 6 * 60 * 60 * 1000;
 
-async function getVisitorData(): Promise<string> {
-  if (visitorCache && Date.now() - visitorCache.at < VISITOR_TTL_MS) {
-    return visitorCache.value;
+async function getVisitorData(sandbox?: Sandbox): Promise<string> {
+  const sb = sandbox ?? defaultSandbox();
+  if (sb.visitorCache && Date.now() - sb.visitorCache.at < VISITOR_TTL_MS) {
+    return sb.visitorCache.value;
   }
   const body = JSON.stringify({
     context: { client: { clientName: config.client.clientName, clientVersion: config.client.clientVersion, hl: "en", gl: "US" } },
@@ -569,15 +584,19 @@ async function getVisitorData(): Promise<string> {
     `${config.hosts[0]}/youtubei/v1/visitor_id?key=${config.apiKey}&prettyPrint=false`,
     {
       method: "POST",
-      headers: { "Content-Type": "application/json", "User-Agent": config.client.userAgent },
+      headers: {
+        "Content-Type": "application/json",
+        "User-Agent": config.client.userAgent,
+        ...(sb ? { "X-Sandbox": sb.id } : {}),
+      },
       body,
-      proxy: config.proxy,
+      proxy: sb.proxy,
       timeoutMs: config.timeoutMs,
     },
   );
   const vd = data.responseContext?.visitorData;
   if (!vd) throw new Error("visitor_id response missing visitorData");
-  visitorCache = { value: vd, at: Date.now() };
+  sb.visitorCache = { value: vd, at: Date.now() };
   return vd;
 }
 
@@ -616,36 +635,35 @@ function toFormatInfo(f: RawFormat): FormatInfo | undefined {
  * sequential chunks, then seek storms) and each would otherwise pay for a fresh
  * visitor_id + player round-trip through the proxy before the first byte.
  */
-const infoCache = new Map<string, { at: number; value: VideoInfo }>();
 const INFO_CACHE_MAX = 200;
 
-function cacheGet(videoId: string): VideoInfo | undefined {
-  const hit = infoCache.get(videoId);
+function cacheGet(videoId: string, sb: Sandbox): VideoInfo | undefined {
+  const hit = sb.infoCache.get(videoId);
   if (!hit) return undefined;
   const ttlMs = Math.max(60_000, Math.min(hit.value.expiresInSeconds * 1000 * 0.5, 3_600_000));
   if (Date.now() - hit.at > ttlMs) {
-    infoCache.delete(videoId);
+    sb.infoCache.delete(videoId);
     return undefined;
   }
   return hit.value;
 }
 
-function cacheSet(videoId: string, value: VideoInfo): void {
-  if (infoCache.size >= INFO_CACHE_MAX) {
-    const oldest = infoCache.keys().next().value;
-    if (oldest !== undefined) infoCache.delete(oldest);
+function cacheSet(videoId: string, value: VideoInfo, sb: Sandbox): void {
+  if (sb.infoCache.size >= INFO_CACHE_MAX) {
+    const oldest = sb.infoCache.keys().next().value;
+    if (oldest !== undefined) sb.infoCache.delete(oldest);
   }
-  infoCache.set(videoId, { at: Date.now(), value });
+  sb.infoCache.set(videoId, { at: Date.now(), value });
 }
 
 /**
- * Drop every cached upstream artifact. Called after the egress IP rotates:
+ * Drop cached upstream artifacts. Called after the egress IP rotates:
  * signed media URLs are bound to the IP that minted them and the visitor token
  * belongs to the old tunnel, so both are unusable once WARP re-registers.
+ * Pass a sandbox id to flush only the sandbox whose tunnel rotated.
  */
-export function flushCaches(): void {
-  visitorCache = undefined;
-  infoCache.clear();
+export function flushCaches(id?: string): void {
+  flushPoolCaches(id);
 }
 
 /**
@@ -653,8 +671,10 @@ export function flushCaches(): void {
  * signed URLs. Used when a media range is refused: the URL may belong to a
  * tunnel that has since been replaced.
  */
-export function invalidateVideo(rawIdOrUrl: string): void {
-  infoCache.delete(parseVideoId(rawIdOrUrl));
+export function invalidateVideo(rawIdOrUrl: string, sandbox?: Sandbox): void {
+  const videoId = parseVideoId(rawIdOrUrl);
+  if (sandbox) sandbox.invalidateVideo(videoId);
+  else for (const sb of pool.sandboxes) sb.invalidateVideo(videoId);
 }
 
 /**
@@ -663,18 +683,19 @@ export function invalidateVideo(rawIdOrUrl: string): void {
  */
 export async function getVideoInfo(
   rawIdOrUrl: string,
-  opts: { retries?: number } = {},
+  opts: { retries?: number; sandbox?: Sandbox } = {},
 ): Promise<VideoInfo> {
   const videoId = parseVideoId(rawIdOrUrl);
+  const sb = opts.sandbox ?? defaultSandbox();
 
-  const cached = cacheGet(videoId);
+  const cached = cacheGet(videoId, sb);
   if (cached) return cached;
 
   const retries = Math.max(1, opts.retries ?? config.retries);
   let lastErr: unknown;
   for (let attempt = 1; attempt <= retries; attempt++) {
     try {
-      const visitorData = await getVisitorData();
+      const visitorData = await getVisitorData(sb);
       const body = JSON.stringify({
         context: clientContext(visitorData),
         videoId,
@@ -686,9 +707,9 @@ export async function getVideoInfo(
         `${config.hosts[0]}/youtubei/v1/player?key=${config.apiKey}&prettyPrint=false`,
         {
           method: "POST",
-          headers: CLIENT_HEADERS(visitorData),
+          headers: CLIENT_HEADERS(visitorData, sb),
           body,
-          proxy: config.proxy,
+          proxy: sb.proxy,
           timeoutMs: config.timeoutMs,
         },
       );
@@ -719,7 +740,7 @@ export async function getVideoInfo(
         expiresInSeconds: Number(sd.expiresInSeconds ?? 0),
         formats,
       };
-      cacheSet(videoId, info);
+      cacheSet(videoId, info, sb);
       return info;
     } catch (err) {
       lastErr = err;

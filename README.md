@@ -121,6 +121,44 @@ same cache flush is available.
 |-----------|---------|---------|
 | `USQUE_VERSION` | `4.2.1` | usque release to download (checksum-verified) |
 
+### Four isolated sandboxes (WARP identities)
+
+One running server holds **4 independent sandboxes** (`sandbox-0` … `sandbox-3`).
+Each sandbox is a **full identity**, not just a worker label:
+
+| Identity piece | Per sandbox |
+|---|---|
+| WARP device config | `/data/warp-0.json` … `/data/warp-3.json`, device name `<host>-sb<i>` |
+| SOCKS5 proxy | `127.0.0.1:40000` … `40003` (own `usque` process) |
+| Egress IP | its own WARP egress address, reported in `/health` and `X-Sandbox-IP` |
+| InnerTube identity | its own `visitorData` token and `player` cache (signed URLs are IP-bound, so caches never cross sandboxes) |
+| Egress recovery | its own `/tmp/warp-rotate-request-<i>` file and staggered rotation schedule |
+| Health / circuit | its own consecutive-failure counter, cooldown and request stats |
+
+Requests are handed out **round-robin** for equal load (`X-Sandbox` response
+header shows which identity handled each request). If a sandbox's upstream call
+fails, its circuit opens after `SANDBOX_FAILURE_THRESHOLD` consecutive failures
+and the **same request immediately switches** to the next healthy sandbox — no
+502 until every sandbox has failed. Media downloads are pinned to the sandbox
+that minted their signed URL (`proxy: sandbox.proxy`); if that sandbox's egress
+is blocked, `stream.ts` re-mints through that identity and requests a rotation
+for **that sandbox only**.
+
+| Env var | Default | Meaning |
+|---|---|---|
+| `SANDBOX_COUNT` | `4` | Number of sandboxes (1–16) |
+| `SANDBOX_PROXIES` | *(derived)* | Explicit comma-separated proxy per sandbox |
+| `SANDBOX_PROXY_BASE` | `40000` | First SOCKS port; sandbox *i* uses `base + i` |
+| `WARP_CONFIG_DIR` | `/data` | Directory for `warp-<i>.json` |
+| `WARP_ROTATE_DIR` | `/tmp` | Directory for `warp-rotate-request-<i>` |
+| `SANDBOX_FAILURE_THRESHOLD` | `2` | Failures before a sandbox leaves rotation |
+| `SANDBOX_COOLDOWN_MS` | `15000` | Cooldown before a half-open probe is allowed |
+
+`GET /health` includes `sandboxes: { count, healthy, sandboxes: [...] }` with
+each identity's IP, state, cache size and stats. The loopback admin listener
+accepts `POST /rotate?id=sandbox-2` (optionally `{"ip":"..."}`) to flush and
+reset a single sandbox, and `GET /sandboxes` for the rotation loop.
+
 ### Deploying to Render / Railway / Fly
 
 Works as a plain Docker service. Pick the **Docker** environment, and set:
@@ -156,6 +194,12 @@ Leave `WARP_TRANSPORT=auto` — it will use QUIC where allowed and TCP elsewhere
 | `WARP_ROTATE_INTERVAL` | `14400` | Seconds between WARP re-registrations (new egress IP); `0` disables rotation |
 | `ADMIN_HOST` | `127.0.0.1` | Interface for the loopback control listener |
 | `ADMIN_PORT` | `0` (Docker image: `8788`) | Port for the loopback control listener; `0` disables it |
+| `SANDBOX_COUNT` | `4` | Number of isolated WARP sandboxes |
+| `SANDBOX_PROXIES` | *(derived)* | Comma-separated proxy for each sandbox |
+| `SANDBOX_PROXY_BASE` | `40000` | First SOCKS port (`40000` … `40003`) |
+| `WARP_CONFIG_DIR` | `/data` | Sandbox WARP device configs (`warp-<i>.json`) |
+| `SANDBOX_FAILURE_THRESHOLD` | `2` | Failures before a sandbox is taken out of rotation |
+| `SANDBOX_COOLDOWN_MS` | `15000` | Cooldown before a failed sandbox is probed again |
 
 ## Conventions
 

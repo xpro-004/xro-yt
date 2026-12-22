@@ -13,13 +13,16 @@ export interface HttpResponse {
   body: Buffer;
 }
 
-let agentCache: { proxy: string; agent: https.Agent | undefined } | undefined;
+/** One cached agent per sandbox proxy — agents must not be shared across IPs. */
+const agentCache = new Map<string, https.Agent>();
 
 function agentFor(proxy: string): https.Agent | undefined {
   if (!proxy) return undefined;
-  if (agentCache?.proxy === proxy) return agentCache.agent;
-  const agent = new SocksProxyAgent(proxy);
-  agentCache = { proxy, agent };
+  let agent = agentCache.get(proxy);
+  if (!agent) {
+    agent = new SocksProxyAgent(proxy);
+    agentCache.set(proxy, agent);
+  }
   return agent;
 }
 

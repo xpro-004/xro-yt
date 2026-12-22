@@ -7,11 +7,14 @@ services:
     environment:
       HOST: "0.0.0.0"
       PORT: "8787"
-      # usque binds SOCKS5 on loopback inside the container.
+      # Four independent WARP sandboxes bind 40000..40003 on loopback.
       PROXY: "socks5://127.0.0.1:40000"
-      WARP_CONFIG: "/data/warp.json"
-      # Re-register WARP every 4h to mint a new egress IP; flush the server's
-      # cached signed URLs via the loopback admin port afterwards.
+      SANDBOX_COUNT: "4"
+      SANDBOX_PROXY_BASE: "40000"
+      WARP_CONFIG_DIR: "/data"
+      WARP_ROTATE_DIR: "/tmp"
+      # Re-register each sandbox every 4h (staggered) to mint a new egress IP;
+      # flush only that sandbox's cached signed URLs via the admin port.
       WARP_ROTATE_INTERVAL: "14400"
       ADMIN_PORT: "8788"
     volumes:

@@ -51,10 +51,15 @@ fight over the same port; use `TEST_PORT` / `MUSIC_TEST_PORT` if you must.
 - `src/catalog.ts` — `GET /api` upstream-API catalogue.
 - `src/docs.ts` — `GET /api/doc` API reference (page + JSON).
 - `src/stream.ts` — 4 MiB Range-chunked proxying of a signed media URL.
-- `src/warp.ts` — media-stall tracking; writes the rotation-request file that
-  makes the container re-register WARP when the egress IP is throttled.
+- `src/warp.ts` — media-stall tracking; writes the per-sandbox rotation-request
+  file that makes the container re-register WARP when the egress IP is throttled.
+- `src/sandbox.ts` — the 4-isolated-sandbox pool: each sandbox owns its own WARP
+  config path, SOCKS proxy, egress IP, `visitorCache`, `infoCache`, circuit state
+  and stats. Round-robin distribution + instant failover via `pool.run()`.
 - `src/home.ts` — HTML UI served at `/`.
-- `src/index.ts` — Express routes and error handling.
+- `src/index.ts` — Express routes and error handling; every upstream route runs
+  through `viaSandbox()` (`X-Sandbox`, `X-Sandbox-IP`, `X-Sandbox-Attempts`,
+  `X-Sandbox-Failover` response headers).
 
 Routes: `GET /`, `/health`, `/api`, `/api/doc`, `/api/search?q=&type=&continuation=`,
 `/api/info?v=&format=&maxHeight=`, `/api/link?v=&itag=&quality=&format=`,

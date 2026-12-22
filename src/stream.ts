@@ -61,11 +61,16 @@ interface RangeResult {
  * One range request. Returns whatever bytes arrived — possibly fewer than asked
  * for, since googlevideo can cut a response short — or why it failed.
  */
-async function fetchRange(url: string, start: number, end: number): Promise<RangeResult> {
+async function fetchRange(
+  url: string,
+  start: number,
+  end: number,
+  proxy = config.proxy,
+): Promise<RangeResult> {
   try {
     const res = await request(url, {
       headers: { "User-Agent": config.client.userAgent, Range: `bytes=${start}-${end}` },
-      proxy: config.proxy,
+      proxy,
       timeoutMs: CHUNK_TIMEOUT_MS,
       maxRedirects: 5,
     });
@@ -90,10 +95,11 @@ async function fetchChunk(
   start: number,
   end: number,
   tries = MAX_TRIES,
+  proxy = config.proxy,
 ): Promise<RangeResult> {
   let last: RangeResult = {};
   for (let attempt = 1; attempt <= tries; attempt++) {
-    last = await fetchRange(url, start, end);
+    last = await fetchRange(url, start, end, proxy);
     if (last.buf) return last;
     if (attempt < tries) await new Promise((r) => setTimeout(r, 300 * attempt));
   }
@@ -114,6 +120,8 @@ export interface StreamHooks {
   requestRotation?: (reason: string) => void | Promise<void>;
   /** Called once when a range still fails after recovery is exhausted. */
   onStall?: (reason: string) => void;
+  /** Sandbox-specific SOCKS proxy; must match the one that minted `mediaUrl`. */
+  proxy?: string;
 }
 
 /** How long a refused response waits for a new egress before giving up. */
@@ -181,8 +189,10 @@ export async function streamMedia(
   let recoveryUntil = 0;
   let lastFailure: RangeResult = {};
 
+  const proxy = hooks.proxy ?? config.proxy;
+
   const attempt = async (from: number, to: number, tries: number): Promise<Buffer | undefined> => {
-    const r = await fetchChunk(url, from, to, tries);
+    const r = await fetchChunk(url, from, to, tries, proxy);
     if (r.buf) return r.buf;
     lastFailure = r;
     return undefined;

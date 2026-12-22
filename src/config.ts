@@ -53,8 +53,30 @@ export const config = {
    * File the server touches when media ranges keep failing, so the container's
    * rotation loop re-registers WARP and mints a new egress IP. Empty disables
    * the signal (outside Docker there is no tunnel to rotate).
+   * Each sandbox additionally gets `<dir>/warp-rotate-request-<index>`.
    */
   rotateRequestFile: process.env.WARP_ROTATE_REQUEST_FILE ?? "",
+
+  /**
+   * Four independent sandboxes share this one process. Each sandbox owns a
+   * separate WARP device/config, SOCKS port, egress IP, visitor token and
+   * player cache; requests are distributed round-robin and fail over instantly.
+   */
+  sandbox: {
+    count: Math.max(1, Math.min(16, Number(process.env.SANDBOX_COUNT ?? 4))),
+    /** Explicit comma-separated proxy per sandbox; overrides port derivation. */
+    proxies: (process.env.SANDBOX_PROXIES ?? "").split(",").map((s) => s.trim()).filter(Boolean),
+    /** First SOCKS port when deriving one port per sandbox from `proxy`. */
+    proxyBase: Number(process.env.SANDBOX_PROXY_BASE ?? 40000),
+    /** Directory holding `warp-<index>.json` WARP device configs. */
+    configDir: process.env.WARP_CONFIG_DIR ?? "/data",
+    /** Where each sandbox writes its own rotation-request signal. */
+    rotateDir: process.env.WARP_ROTATE_DIR ?? "/tmp",
+    /** Consecutive failures before a sandbox is taken out of rotation. */
+    failureThreshold: Math.max(1, Number(process.env.SANDBOX_FAILURE_THRESHOLD ?? 2)),
+    /** Milliseconds a tripped sandbox stays out before a probe is allowed. */
+    cooldownMs: Math.max(1000, Number(process.env.SANDBOX_COOLDOWN_MS ?? 15000)),
+  },
 
   /**
    * Client used for the player call.

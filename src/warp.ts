@@ -14,6 +14,7 @@
  */
 import { writeFileSync } from "node:fs";
 import { config } from "./config.js";
+import type { Sandbox } from "./sandbox.js";
 
 export interface MediaState {
   /** Range requests that were refused even after re-minting the signed URL. */
@@ -35,6 +36,8 @@ const state: MediaState = {
 
 /** Re-registering drops the tunnel for seconds, so concurrent stalls share one. */
 const ROTATE_MIN_INTERVAL_MS = 60 * 1000;
+/** Each sandbox rotates independently, with its own cooldown. */
+const lastRotateBySandbox = new Map<string, number>();
 
 export function mediaState(): MediaState {
   return { ...state };
@@ -53,11 +56,13 @@ export function noteMediaStall(reason: string): void {
  * keeps polling either way, because a rotation already in flight may still fix
  * its range.
  */
-export function requestRotation(reason: string): boolean {
-  const file = config.rotateRequestFile;
+export function requestRotation(reason: string, sandbox?: Sandbox): boolean {
+  const file = sandbox?.rotateRequestFile ?? config.rotateRequestFile;
   if (!file) return false;
   const now = Date.now();
-  if (state.lastRotateRequestAt !== null && now - state.lastRotateRequestAt < ROTATE_MIN_INTERVAL_MS) {
+  const key = sandbox?.id ?? "global";
+  const last = sandbox ? lastRotateBySandbox.get(key) ?? null : state.lastRotateRequestAt;
+  if (last !== null && now - last < ROTATE_MIN_INTERVAL_MS) {
     return false;
   }
   try {
@@ -68,6 +73,7 @@ export function requestRotation(reason: string): boolean {
   }
   state.rotations += 1;
   state.lastRotateRequestAt = now;
-  console.warn(`requested a WARP rotation: ${reason}`);
+  if (sandbox) lastRotateBySandbox.set(key, now);
+  console.warn(`requested a WARP rotation for ${key}: ${reason}`);
   return true;
 }
